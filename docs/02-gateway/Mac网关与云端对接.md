@@ -1,5 +1,11 @@
-# 后端设计：板、Mac 网关、Claude Code 与 Qwen
+# Mac 网关与云端对接：系统架构、Mac 网关、Claude Code 与 Qwen
 
+> 来源：原 `docs/后端设计.md`（2026-12-19 按「设备端 / 主机端 / 通信协议」分层重构时拆分）。原后端设计的内容全部归位到三份文档：
+> - 本文（主机端与系统架构）：第 1～4、7～10、12、13 节，以及第 2 节的四方分工；
+> - [板上固件与音频.md](../01-device/板上固件与音频.md)（设备端固件）：第 2 节的「板上固件框架」、第 5、11 节；
+> - [板与网关通信协议.md](../03-protocol/板与网关通信协议.md)（两端接口）：第 6 节。
+> 拆分时保留了原来的章节编号，文中「第 N 节」仍指原编号；章节在另一份文档里的，已在旁边注明。
+>
 > 依据：`../方案草稿.md`（v0.1，2026-12-16）第 1～5、7～10 节及附录。本文只整理，不新增决定。
 > 标「草稿默认」的是方案草稿里的建议选项；标「待定」的还要用户决定。方案 A/B 和网关 B1/B2 都**还没有定**。
 
@@ -27,11 +33,7 @@
 | **Claude Code 会话** | 不变：接收派活，做完后由 Stop hook 把结果写入 inbox |
 | **百炼 Qwen 实时语音** | 不变：语音识别、闲聊回答、判断何时派活、把结果口语化播报 |
 
-板上固件框架：
-
-- ESP-IDF ≥ 6.1（出厂示例要求 `idf >= 6.1.0`）。
-- 板级支持两条路：esp-dev-kits 里的 BSP 组件 `esp32_s31_korvo`，或 `esp_board_manager` 里的 `esp32_s31_korvo_1` 板级配置。**草稿默认**用 BSP；若改用 ESP-ADF 的音频采集服务，则换 esp_board_manager。
-- 可参考 ESP-ADF 的小智智能体示例（C 版，已在 ESP32-S31 上配置，含 AEC、VAD、LVGL 状态 / 字幕显示），只借鉴结构。
+板上固件框架（ESP-IDF 版本、BSP / esp_board_manager 两条路、可参考的示例）见 [板上固件与音频.md](../01-device/板上固件与音频.md) 第 2 节。
 
 ## 3. Qwen 实时连接放在哪里：方案 A / 方案 B
 
@@ -61,7 +63,7 @@
 | 重连 | 板子 Wi-Fi 抖动和云端断线都要在板上处理；板子重启会丢掉对话上下文 | 板子与网关断线只影响音频通道，Qwen 会话和对话上下文留在 Mac；网关重连 Qwen 的逻辑已有 |
 | 屏幕数据 | 转写、播报字幕在板上，但「派活 / 后台结果」要 Mac 再发给板子，状态来源分散 | 所有显示数据（状态、转写、字幕、任务）都在网关汇聚，一次下发给屏幕，最适合做显示 |
 | 离线 / 独立 | Mac 不在时仍能闲聊（但不能派活） | Mac 网关不在时不能通话 |
-| 插话打断 | 板上收到云端 `speech_started` 即可立刻清播放缓冲 | 云端 `speech_started` 先到 Mac，再由网关通知板子清缓冲，多一跳；可用板上本地 VAD 先停（见第 5.4 节） |
+| 插话打断 | 板上收到云端 `speech_started` 即可立刻清播放缓冲 | 云端 `speech_started` 先到 Mac，再由网关通知板子清缓冲，多一跳；可用板上本地 VAD 先停（见[板上固件与音频.md](../01-device/板上固件与音频.md)第 5.4 节） |
 
 **草稿默认：方案 B。** 理由：key 不出 Mac；完整复用 claudeVoice 已验证的会话逻辑；显示所需的数据天然集中在网关。若以后希望板子脱离 Mac 独立闲聊，再考虑方案 A。**用户尚未确认。**
 
@@ -71,125 +73,6 @@
 - **选项 B2：独立网关进程。** 网关作为单独进程运行，通过本机接口与 claudeVoice 守护进程交互。优点是不动 claudeVoice；缺点是 claudeVoice 目前没有对外暴露音频和事件的接口，需要新增。
 
 方案草稿倾向 B1，但取决于用户愿不愿意改 claudeVoice 仓库。**尚未决定。**
-
-## 5. 板上音频链路
-
-### 5.1 ES8389 与 TDM
-
-- 用户指南：ES8389 的 DAC 与 ADC 信号都须以 **TDM** 格式与 SoC 传输。
-- esp-board-manager 的板级配置把输入和输出都配成 TDM：输出 2 个 slot；**输入 4 个 slot、启用其中 3 个**，ADC 通道标签为 `[FL, FR, RE, NA]`，并打开 `ref_enable: true`。录音里除了左右两个麦克风，还有一路**播放参考（RE）**，可给回声消除当参考信号。
-- 注意：esp-dev-kits 的 BSP `bsp_audio_init()` 用的是 I2S 标准模式（Philips、立体声、默认 48 kHz），ES8389 配置里 `no_dac_ref = false`。两种 BSP 的通道布局是否一致、录音里第 3 路是否确实是参考信号，要在阶段 0/1 用实际录音验证。
-
-### 5.2 采集（上行）
-
-```
-ES8389 (TDM, 48 kHz, 3 路: 左麦/右麦/参考)
-   └► 拆通道 ─► 重采样 48k→16k ─► AFE (AEC + NS, 近场全双工) ─► 16 kHz 单声道 PCM16 ─► 发给网关
-```
-
-- esp-sr 从 2.4.4 起初步支持 ESP32-S31，AFE、AEC、NS、VAD、WakeNet、MultiNet 都有 S31 版本。
-- **草稿默认**：AFE 用近场全双工 `AFE_TYPE_FD`，输入格式 `MMR`（2 麦 + 参考）。是否值得用双麦而不是单麦 `MR`，看实测。
-- AFE 要求 16 kHz 输入，所以重采样放在 AFE 之前。
-
-### 5.3 播放（下行）
-
-```
-网关下发 24 kHz PCM16 单声道 ─► 抖动缓冲 ─► 重采样 24k→48k ─► 复制到左右声道 ─► ES8389 DAC (TDM) ─► NS4150B ×2 ─► 扬声器
-```
-
-- 播放缓冲按**回复 ID**（Qwen 的 `response_id`）管理，沿用 claudeVoice 的做法：被取消回复的迟到音频块直接丢弃。
-
-采样率汇总：
-
-| 位置 | 采样率 | 说明 |
-| --- | --- | --- |
-| 编解码器 | 48 kHz（BSP 默认） | 16 kHz / 24 kHz 能否直接配置待验证；草稿按 48 kHz 加重采样设计 |
-| 上行到 Qwen | 16 kHz | 与 claudeVoice 一致 |
-| 下行从 Qwen | 24 kHz | 与 claudeVoice 一致 |
-| 帧长 | 20 ms | claudeVoice 以 20 ms 为一块 |
-
-### 5.4 回声消除与插话打断
-
-- 板上是开放式扬声器，**AEC 是必需的**，否则扬声器的声音会被麦克风收回去，触发误打断或被当成用户说话。
-- **草稿默认**：板上 AFE 做 AEC。打断流程：
-  1. 云端 `input_audio_buffer.speech_started` 到达网关，网关判定为插话，停止向板子发送该回复的后续音频，并给板子发 `audio.flush{response_id}`；
-  2. 板子立刻清空该回复的播放缓冲（目标：从收到 flush 到静音在一两帧内）；
-  3. 可选优化：板上本地 VAD 在播放期间检测到近端说话时先压低 / 暂停播放，等网关确认。容易被残余回声误触发，需要实测后再决定是否启用。
-- 打断后，新说的那句是这一轮唯一输入（沿用人设规则）。
-
-### 5.5 VAD 放在哪里
-
-- **判句仍由云端 `server_vad` 负责**，与 claudeVoice 一致。
-- 板上 VAD（AFE 自带）只用于本地用途：屏幕动效、上行静音抑制（可选）、以及 5.4 的本地打断优化。
-
-### 5.6 编码
-
-- **草稿默认**：局域网内用 **PCM16 原始数据**。上行 16 kHz 单声道约 32 KB/s，下行 24 kHz 单声道约 48 KB/s。
-- 备选：Opus。只有 Wi-Fi 不稳定或以后走互联网时才考虑。
-
-## 6. 板子与 Mac 网关之间的传输协议（草稿）
-
-### 6.1 连接方式
-
-- **草稿默认**：**局域网 WebSocket**，网关在 Mac 上监听一个端口，板子作为客户端连接。一条连接里同时承载二进制帧（音频）和文本帧（JSON 控制 / 事件）。
-- 备选：UDP 传音频 + WebSocket 传控制。
-
-### 6.2 局域网发现与配对
-
-- 网关用 mDNS 广播服务，例如 `_claudevoice._tcp`，板子自动发现。
-- 备选：在板子设置页手动填 Mac 的 IP 和端口。
-- 首次配对：网关屏幕 / 终端显示 6 位配对码，在板子触摸屏上输入；配对后板子保存网关下发的随机令牌。
-
-### 6.3 消息类型（草稿，实现时再定稿）
-
-| 方向 | 类型 | 内容 |
-| --- | --- | --- |
-| 板→网关 | `hello` | 固件版本、协议版本、令牌、能力（屏幕尺寸、是否有 AEC） |
-| 网关→板 | `hello_ack` | 会话 ID、当前状态快照（用于重连后恢复屏幕） |
-| 板→网关 | 二进制上行音频 | 帧头 + 16 kHz PCM16 |
-| 网关→板 | 二进制下行音频 | 帧头（含 `response_id`、序号）+ 24 kHz PCM16 |
-| 板→网关 | `call.start` / `call.hangup` | 触摸或按键触发 |
-| 板→网关 | `audio.mute` | 麦克风静音 / 取消静音 |
-| 板→网关 | `volume` | 音量变化（可选） |
-| 网关→板 | `audio.flush` | 插话打断：清空指定 `response_id` 的播放缓冲 |
-| 网关→板 | `cue` | 播放开始 / 结束提示音（或由网关直接下发提示音 PCM） |
-| 网关→板 | `ui.state` | 会话 / 界面状态 |
-| 网关→板 | `ui.user_transcript` | 用户语音转写 |
-| 网关→板 | `ui.assistant_caption` | 语音模型播报内容的字幕增量 |
-| 网关→板 | `ui.task` | 派活、待办、后台结果摘要 |
-| 网关→板 | `ui.error` | 错误与原因 |
-| 网关→板 | `ui.notice` | 提示，例如「Claude 在等你在电脑上确认权限」（若能拿到该信号） |
-| 双向 | `ping` / `pong` | 心跳，检测断线 |
-
-二进制帧头草稿：`magic(2) | ver(1) | kind(1) | seq(4) | response_id 哈希(4) | 长度(2)`，小端。
-
-### 6.4 发给屏幕的数据（草稿）
-
-| 事件 | 关键字段 | 用途 |
-| --- | --- | --- |
-| `ui.state` | `call`: idle / connecting / listening / user_speaking / responding / ended；`phase`；`reconnecting`；`muted`；`reason` | 切换页面、角色状态和状态文字 |
-| `ui.user_transcript` | `item_id`、`text`、`ok` | 用户字幕、记录页 |
-| `ui.assistant_caption` | `response_id`、`delta`、`done`、`kind`（闲聊 / 结果播报 / 道别） | 助手字幕 |
-| `ui.task` | `tag`、`text`、`status`（已派出 / 不确定 / 没送到 / 已完成 / 被取代）、`started_at`、`pending`、`relay_count` | 任务卡、待办数 |
-| `ui.result` | `tag`、`summary`（口语化摘要，可选原文） | 记录页的「结果」条目 |
-| `ui.stats` | `heard_count`、`relay_count`、`duration` | 结束页统计 |
-| `ui.error` | `code`、`message` | 错误页 |
-| `ui.session` | 会话名 / 工作目录名、模型、音色 | 顶部栏 |
-
-说明：
-
-- claudeVoice 现在的 `status.json` 按设计**只存计数，不含文字预览**。字幕和任务文字不能从状态文件读取，需要网关直接从内存中的事件流转发。这不改变状态文件的隐私设计。
-- 「listening / user_speaking / responding」是显示用的细分状态，claudeVoice 目前没有，需要网关根据 `speech_started` / `speech_stopped`、回复开始 / 结束、播放是否结束来推导。前端角色状态由这些显示状态映射得到（见前端设计第 3 节）。
-
-事件示例（方案草稿附录 B，字段为草稿）：
-
-```json
-{"type": "ui.state", "call": "listening", "phase": "running", "reconnecting": false, "muted": false}
-{"type": "ui.user_transcript", "item_id": "item_01", "text": "帮我看一下这个分支的测试为什么挂了", "ok": true}
-{"type": "ui.task", "tag": "v#3f9a…", "text": "看一下这个分支的测试为什么挂了", "status": "posted", "pending": 1, "relay_count": 1}
-{"type": "ui.assistant_caption", "response_id": "resp_07", "delta": "测试挂在登录用例，", "done": false, "kind": "result"}
-{"type": "ui.state", "call": "ended", "reason": "idle"}
-```
 
 ## 7. 交互与会话
 
@@ -243,7 +126,7 @@ ES8389 (TDM, 48 kHz, 3 路: 左麦/右麦/参考)
 
 ## 11. 摄像头
 
-板上有 DVP 摄像头（出厂示例支持 OV3660 或 SC101）。本方案**不依赖摄像头**。可选后续用途：检测桌前是否有人，用于自动熄屏 / 亮屏；或在用户明确要求时拍一张图给 Claude 看。默认关闭。**待定。**
+见 [板上固件与音频.md](../01-device/板上固件与音频.md) 第 11 节。
 
 ## 12. 分阶段里程碑（方案草稿第 9 节）
 

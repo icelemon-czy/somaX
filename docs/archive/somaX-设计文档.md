@@ -12,10 +12,10 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| [README.md](README.md) | 本页：索引、当前结论、已定 / 草稿默认 / 待定一览 |
-| [前端设计.md](前端设计.md) | 屏幕与布局、页面与状态、陪伴文案、角色「小伴」外观与动作、实时参数与过渡、资源与上板路径、截图索引、已知限制 |
-| [后端设计.md](后端设计.md) | 板、Mac 网关、Claude Code、Qwen 的分工；方案 A/B；网关 B1/B2；音频链路；协议；重连；安全；与 claudeVoice 保持不变的部分 |
-| [仓库规划.md](仓库规划.md) | 拟建 GitHub 仓库 `icelemon-czy/somaX` 的规划、为什么单独建、建议目录结构（仓库尚未创建） |
+| [README.md](../README.md) | 本页：索引、当前结论、已定 / 草稿默认 / 待定一览 |
+| [前端设计.md](../01-device/板上界面与角色.md) | 屏幕与布局、页面与状态、陪伴文案、角色「小伴」外观与动作、实时参数与过渡、资源与上板路径、截图索引、已知限制 |
+| [后端设计.md](../02-gateway/Mac网关与云端对接.md) | 板、Mac 网关、Claude Code、Qwen 的分工；方案 A/B；网关 B1/B2；音频链路；协议；重连；安全；与 claudeVoice 保持不变的部分 |
+| [仓库规划.md](../05-decisions/仓库规划.md) | 拟建 GitHub 仓库 `icelemon-czy/somaX` 的规划、为什么单独建、建议目录结构（仓库尚未创建） |
 | [somaX-设计文档.md](somaX-设计文档.md) | 以上内容合并成一份 Markdown |
 | [somaX-设计文档.pdf](somaX-设计文档.pdf) | 合并版 PDF |
 
@@ -275,24 +275,24 @@
 
 ### 8. 截图与动画索引
 
-都在 `../character-live-sample/screenshots/`，均为模拟器 800×480 截帧（特写除外）。
+都在 `../../ui-sim/screenshots/`，均为模拟器 800×480 截帧（特写除外）。
 
 | 文件 | 内容 |
 | --- | --- |
-| [../character-live-sample/screenshots/overview_grid.png](../character-live-sample/screenshots/overview_grid.png) | 10 页总览 |
-| [../character-live-sample/screenshots/01_idle.png](../character-live-sample/screenshots/01_idle.png) | 待机 |
-| [../character-live-sample/screenshots/02_ready.png](../character-live-sample/screenshots/02_ready.png) | 准备中 |
-| [../character-live-sample/screenshots/03_listening.png](../character-live-sample/screenshots/03_listening.png) | 在听 |
-| [../character-live-sample/screenshots/04_user_speaking.png](../character-live-sample/screenshots/04_user_speaking.png) | 你在说 |
-| [../character-live-sample/screenshots/05_working.png](../character-live-sample/screenshots/05_working.png) | 在忙（稳定后，「在忙」完整在脚下） |
-| [../character-live-sample/screenshots/06_replying.png](../character-live-sample/screenshots/06_replying.png) | 在回答 |
-| [../character-live-sample/screenshots/07_history.png](../character-live-sample/screenshots/07_history.png) | 记录（这次的聊天） |
-| [../character-live-sample/screenshots/08_error.png](../character-live-sample/screenshots/08_error.png) | 出错了 |
-| [../character-live-sample/screenshots/09_ended.png](../character-live-sample/screenshots/09_ended.png) | 聊完啦 |
-| [../character-live-sample/screenshots/10_settings.png](../character-live-sample/screenshots/10_settings.png) | 设置 |
-| [../character-live-sample/screenshots/live_scenario.gif](../character-live-sample/screenshots/live_scenario.gif) / [.mp4](../character-live-sample/screenshots/live_scenario.mp4) | 模拟器真实页面连续情景，188 帧 @20fps |
-| [../character-live-sample/screenshots/live_closeup.gif](../character-live-sample/screenshots/live_closeup.gif) | 同一情景的角色特写，188 帧 |
-| [../character-live-sample/screenshots/transition_before_after.gif](../character-live-sample/screenshots/transition_before_after.gif) / [.mp4](../character-live-sample/screenshots/transition_before_after.mp4) | 突然切换 vs 参数过渡对比 |
+| [../../ui-sim/screenshots/overview_grid.png](../../ui-sim/screenshots/overview_grid.png) | 10 页总览 |
+| [../../ui-sim/screenshots/01_idle.png](../../ui-sim/screenshots/01_idle.png) | 待机 |
+| [../../ui-sim/screenshots/02_ready.png](../../ui-sim/screenshots/02_ready.png) | 准备中 |
+| [../../ui-sim/screenshots/03_listening.png](../../ui-sim/screenshots/03_listening.png) | 在听 |
+| [../../ui-sim/screenshots/04_user_speaking.png](../../ui-sim/screenshots/04_user_speaking.png) | 你在说 |
+| [../../ui-sim/screenshots/05_working.png](../../ui-sim/screenshots/05_working.png) | 在忙（稳定后，「在忙」完整在脚下） |
+| [../../ui-sim/screenshots/06_replying.png](../../ui-sim/screenshots/06_replying.png) | 在回答 |
+| [../../ui-sim/screenshots/07_history.png](../../ui-sim/screenshots/07_history.png) | 记录（这次的聊天） |
+| [../../ui-sim/screenshots/08_error.png](../../ui-sim/screenshots/08_error.png) | 出错了 |
+| [../../ui-sim/screenshots/09_ended.png](../../ui-sim/screenshots/09_ended.png) | 聊完啦 |
+| [../../ui-sim/screenshots/10_settings.png](../../ui-sim/screenshots/10_settings.png) | 设置 |
+| [../../ui-sim/screenshots/live_scenario.gif](../../ui-sim/screenshots/live_scenario.gif) / [.mp4](../../ui-sim/screenshots/live_scenario.mp4) | 模拟器真实页面连续情景，188 帧 @20fps |
+| [../../ui-sim/screenshots/live_closeup.gif](../../ui-sim/screenshots/live_closeup.gif) | 同一情景的角色特写，188 帧 |
+| [../../ui-sim/screenshots/transition_before_after.gif](../../ui-sim/screenshots/transition_before_after.gif) / [.mp4](../../ui-sim/screenshots/transition_before_after.mp4) | 突然切换 vs 参数过渡对比 |
 
 ### 9. 已知限制
 

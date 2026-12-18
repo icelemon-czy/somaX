@@ -19,7 +19,7 @@
 | [3. 第一个程序](#3-第一个程序) | 用 Arduino 的 C/C++ 写两个小程序：串口每秒打印一行，以及让板载可寻址 RGB LED（GPIO37）闪烁；然后选串口、上传，并确认运行结果。 |
 | [4. 串口调试](#4-串口调试) | 用 Arduino IDE 的串口监视器、macOS 自带的 screen 或 arduino-cli monitor，以 115200 波特率查看板子打印的日志，以及打不开串口时怎么查。 |
 | [5. 进阶：ESP-IDF](#5-进阶esp-idf) | 什么时候该从 Arduino 换到官方的 ESP-IDF（C 语言），在 macOS 上从零安装 ESP-IDF 的步骤，以及编译、烧录、监视 hello_world 示例的命令。 |
-| [6. 参考资料](#6-参考资料) | 列出 docs/refs/ 里已有的 BSP 头文件、出厂示例说明和 esp-sr 文档，附相对路径链接，并保留原来引用的官方网址。 |
+| [6. 参考资料](#6-参考资料) | 列出原来 `docs/refs/` 里收录过的 BSP 头文件、出厂示例说明和 esp-sr 文档（原本地 `docs/refs/` 快照已按确认移除），改为对应的官方网址，并保留原来引用的官方网址。 |
 | [7. 还不确定的地方](#7-还不确定的地方) | 官方文档没写、要等板子实际接上或程序实际跑过才能确认的事项。 |
 
 ---
@@ -38,7 +38,7 @@
 
 - 官方介绍：ESP32-S31-Korvo-1 V1.1 是面向智能音频与人机交互（HMI）应用的多媒体开发板，搭载 ESP32-S31-WROOM-3 模组，配备双麦克风阵列、扬声器输出、microSD 卡槽和板载 DVP 摄像头，支持语音识别与语音唤醒，并配套 4.3 英寸 LCD 子板（ESP32-S3-LCD-EV-Board-SUB3）。（出处：用户指南·简介）
 - 模组：ESP32-S31-WROOM-3 配置 16 MB SPI flash，芯片内置 16 MB PSRAM。（出处：用户指南·组件介绍）
-- 板载 RGB LED：用户指南写的是“可寻址 RGB 发光二极管，由 GPIO37 驱动”。板级支持包（BSP）里对应的定义是 `BSP_LED_WS2812 (GPIO_NUM_37)`，也就是一颗 WS2812 灯珠。（出处：用户指南·组件介绍；BSP 主头文件 `include/bsp/esp32_s31_korvo.h`，见 [refs/bsp_esp32_s31_korvo.c](refs/bsp_esp32_s31_korvo.c) 中的初始化代码和 [refs/bsp_led.h](refs/bsp_led.h)）
+- 板载 RGB LED：用户指南写的是“可寻址 RGB 发光二极管，由 GPIO37 驱动”。板级支持包（BSP）里对应的定义是 `BSP_LED_WS2812 (GPIO_NUM_37)`，也就是一颗 WS2812 灯珠。（出处：用户指南·组件介绍；BSP 主头文件 `include/bsp/esp32_s31_korvo.h`，见[官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo)中 `bsp_esp32_s31_korvo.c` 的初始化代码和 `bsp_led.h`）
 - 包装内含：**ESP32-S31-Korvo-1 V1.1 主板（含已安装的摄像头模组）** 和 **LCD 子板：ESP32-S3-LCD-EV-Board-SUB3**。（出处：用户指南·内含组件和包装）
 
 官方列出的必备硬件（出处：用户指南·必备硬件）：
@@ -228,10 +228,10 @@ ESP32-S31-WROOM-3 模组支持 2.4 GHz Wi-Fi 6（出处：用户指南·组件�
 https://espressif.github.io/arduino-esp32/package_esp32_index.json
 ```
 
-国内网络下载慢时，乐鑫文档给的镜像地址是：
+国内网络下载慢时，乐鑫国内镜像地址是（与 [Mac开发环境搭建.md](Mac开发环境搭建.md) 一致；此前写的 jihulab 镜像索引最高只到 3.3.10-cn，没有支持 ESP32-S31 的 4.0.0，已替换）：
 
 ```text
-https://jihulab.com/esp-mirror/espressif/arduino-esp32/-/raw/gh-pages/package_esp32_index_cn.json
+https://git.espressif.com.cn/espressif/arduino-esp32/raw/branch/gh-pages/package_esp32_index_cn.json
 ```
 
 操作步骤（出处：Arduino 帮助中心《Add third-party platforms to the Boards Manager in Arduino IDE》）：
@@ -364,7 +364,7 @@ void loop() {
 4. 如果上传失败、提示连不上，按 1.8 节手动进入下载模式后再上传。
 5. 用 arduino-cli 的话，命令见 2.6 节。
 
-上传会覆盖板子上原来的程序（包括出厂程序）。想恢复出厂示例，见 [refs/factory_README.md](refs/factory_README.md) 里的 ESP-IDF 编译烧录命令。
+上传会覆盖板子上原来的程序（包括出厂程序）。想恢复出厂示例，见[官方出厂示例 factory_demo](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/factory_demo)说明里的 ESP-IDF 编译烧录命令。
 
 ### 3.6 确认运行结果
 
@@ -434,9 +434,9 @@ idf.py monitor
 
 ESP-IDF 是乐鑫官方的开发框架，用 **C 语言** 写程序（也支持 C++），Korvo-1 的用户指南“软件设置”指向的就是 ESP-IDF。下面这些情况建议用 ESP-IDF：
 
-- 要用板载外设：官方 BSP `esp32_s31_korvo` 提供了音频（ES8389 编解码器，双麦和扬声器）、LCD 和触摸、摄像头、按键、WS2812 LED 的接口，见 [refs/bsp_audio.h](refs/bsp_audio.h)、[refs/bsp_display.h](refs/bsp_display.h)、[refs/bsp_button.h](refs/bsp_button.h)、[refs/bsp_led.h](refs/bsp_led.h)。BSP 要求 ESP-IDF `>=6.1.0`（[refs/bsp_idf_component.yml](refs/bsp_idf_component.yml)）。
-- 要做语音识别、唤醒词、回声消除：用乐鑫的 esp-sr，见 [refs/esp-sr-README.md](refs/esp-sr-README.md)、[refs/esp-sr-afe.md](refs/esp-sr-afe.md)。arduino-esp32 4.0.0 里也带了一个 `ESP_SR` 库，但它在 Korvo-1 上能不能用，本文没有核实。
-- 要参考或恢复出厂示例：出厂示例是 ESP-IDF 工程（[refs/factory_README.md](refs/factory_README.md)）。
+- 要用板载外设：官方 BSP `esp32_s31_korvo` 提供了音频（ES8389 编解码器，双麦和扬声器）、LCD 和触摸、摄像头、按键、WS2812 LED 的接口，见[官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo)里的 `bsp_audio.h`、`bsp_display.h`、`bsp_button.h`、`bsp_led.h`。BSP 要求 ESP-IDF `>=6.1.0`（同目录 `idf_component.yml`）。
+- 要做语音识别、唤醒词、回声消除：用乐鑫的 esp-sr，见 [esp-sr 仓库](https://github.com/espressif/esp-sr)的 README 和音频前端（AFE）文档。arduino-esp32 4.0.0 里也带了一个 `ESP_SR` 库，但它在 Korvo-1 上能不能用，本文没有核实。
+- 要参考或恢复出厂示例：出厂示例是 ESP-IDF 工程（[官方出厂示例 factory_demo](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/factory_demo)）。
 
 只想先跑通串口打印、点灯，用第 2、3 章的 Arduino 就够了。
 
@@ -515,26 +515,28 @@ void app_main(void)
 
 ## 6. 参考资料
 
-### 6.1 本仓库 docs/refs/ 里的文件
+### 6.1 原来 docs/refs/ 里收录过的文件
 
-| 文件 | 内容 |
-| --- | --- |
-| [refs/bsp_led.h](refs/bsp_led.h) | BSP 的 LED 接口：注明是 WS2812 LED，提供 `bsp_led_init()`、`bsp_led_set_rgb()`、`bsp_led_clear()`。引脚 GPIO37 定义在 BSP 主头文件里，本地这份没有收录主头文件。 |
-| [refs/bsp_audio.h](refs/bsp_audio.h) | BSP 的音频接口（ES8389 编解码器）：初始化 I2S、创建扬声器和麦克风设备，默认 48 kHz、16 位、双声道。 |
-| [refs/bsp_button.h](refs/bsp_button.h) | BSP 的按键接口：四个 ADC 分压按键 VOLUP、VOLDOWN、MODE、SET。 |
-| [refs/bsp_display.h](refs/bsp_display.h) | BSP 的显示接口：LCD 800×480、RGB565（16 位）等参数。 |
-| [refs/bsp_esp32_s31_korvo.c](refs/bsp_esp32_s31_korvo.c) | BSP 的实现源码，包括用 `led_strip` 在 `BSP_LED_WS2812` 上初始化 WS2812、音频、按键、显示和摄像头的初始化。 |
-| [refs/bsp_idf_component.yml](refs/bsp_idf_component.yml) | BSP 组件的依赖清单：目标 `esp32s31`，要求 ESP-IDF `>=6.1.0`，依赖 `led_strip`、`esp_codec_dev`、`esp_video` 等。 |
-| [refs/factory_README.md](refs/factory_README.md) | 出厂示例 factory_demo 的说明：LCD 和触摸、摄像头预览、录音回放、按键、WS2812 状态灯、USB HID、SD 卡，以及 `idf.py --preview set-target esp32s31` / `build` / `flash monitor` 命令。 |
-| [refs/fd_idf_component.yml](refs/fd_idf_component.yml) | 出厂示例的依赖清单，依赖本地 BSP `esp32_s31_korvo`，要求 ESP-IDF `>=6.1.0`。 |
-| [refs/fd_sdkconfig.defaults](refs/fd_sdkconfig.defaults) | 出厂示例的默认配置：`CONFIG_IDF_TARGET="esp32s31"`，16MB flash，开启 PSRAM，摄像头 OV3660 / SC101 等。 |
-| [refs/fd_README.md](refs/fd_README.md) | 只有一行 “Add the exported UI files here.”，是出厂示例 UI 目录的占位说明。 |
-| [refs/esp-sr-README.md](refs/esp-sr-README.md) | esp-sr 语音识别框架说明，支持目标里包含 ESP32-S31。 |
-| [refs/esp-sr-afe.md](refs/esp-sr-afe.md) | esp-sr 音频前端（AFE）文档，含 ESP32-S31 的性能数据。 |
-| [refs/esp-sr-CHANGELOG.md](refs/esp-sr-CHANGELOG.md) | esp-sr 更新记录，其中有 “Support ESP32-S31”。 |
-| [refs/ad.json](refs/ad.json) | ESP Component Registry 上 `espressif/esp_lvgl_adapter` 组件的信息（JSON）。 |
-| [refs/lcd.rst](refs/lcd.rst) | 内容只有 “404: Not Found”，是下载失败的结果，没有可用资料。 |
-| [refs/tree.json](refs/tree.json) | 内容是 GitHub “API rate limit exceeded” 的报错，是下载失败的结果，没有可用资料。 |
+原来的 `docs/refs/` 是 2026-12-16 从乐鑫上游下载的参考快照，已按确认从仓库删除。下表保留原来对各文件内容的说明，并把出处改为对应的官方网址。
+
+| 原文件 | 内容 | 官方出处 |
+| --- | --- | --- |
+| `bsp_led.h` | BSP 的 LED 接口：注明是 WS2812 LED，提供 `bsp_led_init()`、`bsp_led_set_rgb()`、`bsp_led_clear()`。引脚 GPIO37 定义在 BSP 主头文件里，本地这份没有收录主头文件。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
+| `bsp_audio.h` | BSP 的音频接口（ES8389 编解码器）：初始化 I2S、创建扬声器和麦克风设备，默认 48 kHz、16 位、双声道。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
+| `bsp_button.h` | BSP 的按键接口：四个 ADC 分压按键 VOLUP、VOLDOWN、MODE、SET。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
+| `bsp_display.h` | BSP 的显示接口：LCD 800×480、RGB565（16 位）等参数。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
+| `bsp_esp32_s31_korvo.c` | BSP 的实现源码，包括用 `led_strip` 在 `BSP_LED_WS2812` 上初始化 WS2812、音频、按键、显示和摄像头的初始化。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
+| `bsp_idf_component.yml` | BSP 组件的依赖清单：目标 `esp32s31`，要求 ESP-IDF `>=6.1.0`，依赖 `led_strip`、`esp_codec_dev`、`esp_video` 等。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
+| `factory_README.md` | 出厂示例 factory_demo 的说明：LCD 和触摸、摄像头预览、录音回放、按键、WS2812 状态灯、USB HID、SD 卡，以及 `idf.py --preview set-target esp32s31` / `build` / `flash monitor` 命令。 | [官方出厂示例 factory_demo](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/factory_demo) |
+| `fd_idf_component.yml` | 出厂示例的依赖清单，依赖本地 BSP `esp32_s31_korvo`，要求 ESP-IDF `>=6.1.0`。 | [官方出厂示例 factory_demo](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/factory_demo) |
+| `fd_sdkconfig.defaults` | 出厂示例的默认配置：`CONFIG_IDF_TARGET="esp32s31"`，16MB flash，开启 PSRAM，摄像头 OV3660 / SC101 等。 | [官方出厂示例 factory_demo](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/factory_demo) |
+| `fd_README.md` | 只有一行 “Add the exported UI files here.”，是出厂示例 UI 目录的占位说明。 | [官方出厂示例 factory_demo](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/factory_demo) |
+| `esp-sr-README.md` | esp-sr 语音识别框架说明，支持目标里包含 ESP32-S31。 | [esp-sr 仓库](https://github.com/espressif/esp-sr) |
+| `esp-sr-afe.md` | esp-sr 音频前端（AFE）文档，含 ESP32-S31 的性能数据。 | [esp-sr 仓库](https://github.com/espressif/esp-sr) |
+| `esp-sr-CHANGELOG.md` | esp-sr 更新记录，其中有 “Support ESP32-S31”。 | [esp-sr 仓库](https://github.com/espressif/esp-sr) |
+| `ad.json` | ESP Component Registry 上 `espressif/esp_lvgl_adapter` 组件的信息（JSON）。 | [ESP Component Registry：esp_lvgl_adapter](https://components.espressif.com/components/espressif/esp_lvgl_adapter) |
+| `lcd.rst` | 内容只有 “404: Not Found”，是下载失败的结果，没有可用资料。 | —（下载失败，无对应资料） |
+| `tree.json` | 内容是 GitHub “API rate limit exceeded” 的报错，是下载失败的结果，没有可用资料。 | —（下载失败，无对应资料） |
 
 ### 6.2 官方网址
 
