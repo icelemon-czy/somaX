@@ -1,10 +1,14 @@
-# Mac 开发 ESP32-S31-Korvo-1 V1.1 指南
+# Mac 连接 Korvo 说明：硬件接线、串口识别与首次上板验证
+
+> **本文定位**：硬件接线、串口识别与首次上板验证指南。
+> **开发路线**：somaX 正式开发路线为 **ESP-IDF ≥ 6.1**（安装、编译、烧录见 [Mac开发环境搭建.md](Mac开发环境搭建.md)）。本文第 2～3 章的 Arduino 流程仅作快速验证串口和 GPIO37 RGB LED 的可选入门路径，第 5 章的 ESP-IDF 安装步骤与 [Mac开发环境搭建.md](Mac开发环境搭建.md) 重复，以那一份为准。
+> 原来的标题是《Mac 开发 ESP32-S31-Korvo-1 V1.1 指南》，2026-12-19 审校时改为与文件名一致。
 
 适用硬件：ESP32-S31-Korvo-1 V1.1（板载 ESP32-S31-WROOM-3 模组），配套 4.3 英寸 LCD 子板 ESP32-S3-LCD-EV-Board-SUB3。
 适用电脑：MacBook Pro（Apple M5 Pro，macOS 26.6.2），用户目录 `/Users/zhiyongchen`。
 整理日期：2026-12-16。本文由原来的《Mac 连接 Korvo 说明》扩展而来，原来的连接内容全部保留在第 1 章。
 
-本文讲怎样在这台 Mac 上给 ESP32-S31-Korvo-1 写程序、烧录和看日志。开发路线以 **Arduino（Arduino IDE，语言是 Arduino 风格的 C/C++）** 为主，第 5 章介绍官方的 **ESP-IDF（C 语言）**。每一条硬件或软件说法都注明了出处；官方文档没写的、或是推断出来的，文中会直接标明。
+本文讲怎样把 ESP32-S31-Korvo-1 接到这台 Mac 上、确认串口正常，以及首次上板验证。第 2～3 章用 **Arduino** 做可选的快速验证；正式开发用 **ESP-IDF（C 语言）**，见 [Mac开发环境搭建.md](Mac开发环境搭建.md)。每一条硬件或软件说法都注明了出处；官方文档没写的、或是推断出来的，文中会直接标明。
 
 > 核对说明（2026-12-16）：本文没有在这台 Mac 上安装任何软件，也没有编译或烧录过任何程序。Arduino 对 ESP32-S31 的支持情况，是查阅 arduino-esp32 官方仓库（4.0.0 标签和 master 分支）、发布说明和 Boards Manager 索引后得出的。
 
@@ -15,11 +19,11 @@
 | 章节 | 内容简介 |
 | --- | --- |
 | [1. 硬件准备与接线](#1-硬件准备与接线) | 板子和包装里有什么，两个 USB-C 口的区别，要用什么数据线，macOS 驱动，怎么确认 Mac 认出了板子，以及下载模式和 LCD 子板的装法。 |
-| [2. 开发环境安装](#2-开发环境安装) | 先说明 Arduino 支持 ESP32-S31 芯片、但没有 Korvo-1 专用板型，再写在 Mac 上安装 Arduino IDE、添加 ESP32 开发板地址、选择 ESP32S31 Dev Module，并给出 arduino-cli 的命令行做法。 |
-| [3. 第一个程序](#3-第一个程序) | 用 Arduino 的 C/C++ 写两个小程序：串口每秒打印一行，以及让板载可寻址 RGB LED（GPIO37）闪烁；然后选串口、上传，并确认运行结果。 |
+| [2. 开发环境安装（Arduino，可选入门路径）](#2-开发环境安装arduino可选入门路径) | 先说明 Arduino 支持 ESP32-S31 芯片、但没有 Korvo-1 专用板型，再写在 Mac 上安装 Arduino IDE、添加 ESP32 开发板地址、选择 ESP32S31 Dev Module，并给出 arduino-cli 的命令行做法。 |
+| [3. 第一个程序（Arduino，可选入门路径）](#3-第一个程序arduino可选入门路径) | 用 Arduino 的 C/C++ 写两个小程序：串口每秒打印一行，以及让板载可寻址 RGB LED（GPIO37）闪烁；然后选串口、上传，并确认运行结果。 |
 | [4. 串口调试](#4-串口调试) | 用 Arduino IDE 的串口监视器、macOS 自带的 screen 或 arduino-cli monitor，以 115200 波特率查看板子打印的日志，以及打不开串口时怎么查。 |
-| [5. 进阶：ESP-IDF](#5-进阶esp-idf) | 什么时候该从 Arduino 换到官方的 ESP-IDF（C 语言），在 macOS 上从零安装 ESP-IDF 的步骤，以及编译、烧录、监视 hello_world 示例的命令。 |
-| [6. 参考资料](#6-参考资料) | 列出原来 `docs/refs/` 里收录过的 BSP 头文件、出厂示例说明和 esp-sr 文档（原本地 `docs/refs/` 快照已按确认移除），改为对应的官方网址，并保留原来引用的官方网址。 |
+| [5. ESP-IDF（正式开发路线）](#5-esp-idf正式开发路线) | 什么时候该从 Arduino 换到官方的 ESP-IDF（C 语言），在 macOS 上从零安装 ESP-IDF 的步骤，以及编译、烧录、监视 hello_world 示例的命令。 |
+| [6. 参考资料](#6-参考资料) | 本文引用的乐鑫官方 BSP、出厂示例、esp-sr 文档和官方网址。 |
 | [7. 还不确定的地方](#7-还不确定的地方) | 官方文档没写、要等板子实际接上或程序实际跑过才能确认的事项。 |
 
 ---
@@ -198,7 +202,9 @@ ESP32-S31-WROOM-3 模组支持 2.4 GHz Wi-Fi 6（出处：用户指南·组件�
 
 ---
 
-## 2. 开发环境安装
+## 2. 开发环境安装（Arduino，可选入门路径）
+
+> 本节是 Arduino 可选入门路径，只用于快速验证串口。somaX 正式开发请按 [Mac开发环境搭建.md](Mac开发环境搭建.md) 安装 ESP-IDF ≥ 6.1。
 
 ### 2.1 先弄清楚：Arduino 支持到什么程度
 
@@ -228,7 +234,7 @@ ESP32-S31-WROOM-3 模组支持 2.4 GHz Wi-Fi 6（出处：用户指南·组件�
 https://espressif.github.io/arduino-esp32/package_esp32_index.json
 ```
 
-国内网络下载慢时，乐鑫国内镜像地址是（与 [Mac开发环境搭建.md](Mac开发环境搭建.md) 一致；此前写的 jihulab 镜像索引最高只到 3.3.10-cn，没有支持 ESP32-S31 的 4.0.0，已替换）：
+国内网络下载慢时，乐鑫国内镜像地址是（与 [Mac开发环境搭建.md](Mac开发环境搭建.md) 5.2 节一致）：
 
 ```text
 https://git.espressif.com.cn/espressif/arduino-esp32/raw/branch/gh-pages/package_esp32_index_cn.json
@@ -255,7 +261,7 @@ https://git.espressif.com.cn/espressif/arduino-esp32/raw/branch/gh-pages/package
 - 菜单 **Tools > Board** 里找到 esp32 平台，选择 **ESP32S31 Dev Module**。也可以用工具栏上的开发板选择下拉框，选 “Select other board and port...”，在 Boards 里输入 S31 筛选。（出处：Arduino 帮助中心《Select board and port in Arduino IDE》）
 - 因为没有 Korvo-1 板型，这里**不要找 “Korvo”**，找不到是正常的。
 - 板型选项（来自 4.0.0 的 `boards.txt`，菜单默认值）：
-  - Flash Size 默认 **4MB**，可选 8MB、16MB、32MB。Korvo-1 的模组是 16 MB SPI flash，默认的 4MB 小于实际容量，只是用不完；想用满可以在 Tools 菜单里把 Flash Size 改成 16MB。这是可选项，第 3 章的小程序不改也能用。
+  - Flash Size 默认 **4MB**，可选 8MB、16MB、32MB。Korvo-1 的模组是 16 MB SPI flash。与 [Mac开发环境搭建.md](Mac开发环境搭建.md) 一致，建议在 Tools 菜单里把 Flash Size 改成 **16MB**；第 3 章的小程序不改也能运行。
   - USB CDC On Boot 默认 **Disabled**，此时 `Serial` 走 UART0，经板载 USB 转 UART 桥接到 UART 口（推断：依据是 Korvo-1 的 UART 口通过板载桥接器与芯片通信，见 1.3 节）。保持默认即可。
   - Partition Scheme 里有一项 **ESP SR 16M (3MB APP/6MB SPIFFS/3.9MB MODEL)**，留给以后做语音识别时参考。
 
@@ -287,7 +293,9 @@ arduino-cli upload -p /dev/cu.<串口名> --fqbn esp32:esp32:esp32s31 <草图目
 
 ---
 
-## 3. 第一个程序
+## 3. 第一个程序（Arduino，可选入门路径）
+
+> 这两个例子尚未在板上实际运行过。
 
 ### 3.1 用什么语言
 
@@ -428,7 +436,9 @@ idf.py monitor
 
 ---
 
-## 5. 进阶：ESP-IDF
+## 5. ESP-IDF（正式开发路线）
+
+> somaX 正式开发路线为 ESP-IDF ≥ 6.1。完整的安装说明、版本选择和烧录 / 监视速查见 [Mac开发环境搭建.md](Mac开发环境搭建.md) 第 4、6、7 节，本节只保留简要步骤。
 
 ### 5.1 什么时候用 ESP-IDF
 
@@ -515,13 +525,13 @@ void app_main(void)
 
 ## 6. 参考资料
 
-### 6.1 原来 docs/refs/ 里收录过的文件
+### 6.1 本文引用的乐鑫官方资料
 
-原来的 `docs/refs/` 是 2026-12-16 从乐鑫上游下载的参考快照，已按确认从仓库删除。下表保留原来对各文件内容的说明，并把出处改为对应的官方网址。
+下表列出本文引用的乐鑫官方 BSP 头文件、出厂示例说明和 esp-sr 文档，以及对应的官方网址。
 
-| 原文件 | 内容 | 官方出处 |
+| 文件 | 内容 | 官方出处 |
 | --- | --- | --- |
-| `bsp_led.h` | BSP 的 LED 接口：注明是 WS2812 LED，提供 `bsp_led_init()`、`bsp_led_set_rgb()`、`bsp_led_clear()`。引脚 GPIO37 定义在 BSP 主头文件里，本地这份没有收录主头文件。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
+| `bsp_led.h` | BSP 的 LED 接口：注明是 WS2812 LED，提供 `bsp_led_init()`、`bsp_led_set_rgb()`、`bsp_led_clear()`。引脚 GPIO37 定义在 BSP 主头文件 `include/bsp/esp32_s31_korvo.h` 里。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
 | `bsp_audio.h` | BSP 的音频接口（ES8389 编解码器）：初始化 I2S、创建扬声器和麦克风设备，默认 48 kHz、16 位、双声道。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
 | `bsp_button.h` | BSP 的按键接口：四个 ADC 分压按键 VOLUP、VOLDOWN、MODE、SET。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
 | `bsp_display.h` | BSP 的显示接口：LCD 800×480、RGB565（16 位）等参数。 | [官方 Korvo BSP 目录](https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo/examples/common_components/esp32_s31_korvo) |
@@ -535,8 +545,6 @@ void app_main(void)
 | `esp-sr-afe.md` | esp-sr 音频前端（AFE）文档，含 ESP32-S31 的性能数据。 | [esp-sr 仓库](https://github.com/espressif/esp-sr) |
 | `esp-sr-CHANGELOG.md` | esp-sr 更新记录，其中有 “Support ESP32-S31”。 | [esp-sr 仓库](https://github.com/espressif/esp-sr) |
 | `ad.json` | ESP Component Registry 上 `espressif/esp_lvgl_adapter` 组件的信息（JSON）。 | [ESP Component Registry：esp_lvgl_adapter](https://components.espressif.com/components/espressif/esp_lvgl_adapter) |
-| `lcd.rst` | 内容只有 “404: Not Found”，是下载失败的结果，没有可用资料。 | —（下载失败，无对应资料） |
-| `tree.json` | 内容是 GitHub “API rate limit exceeded” 的报错，是下载失败的结果，没有可用资料。 | —（下载失败，无对应资料） |
 
 ### 6.2 官方网址
 
@@ -564,7 +572,7 @@ void app_main(void)
 
 ## 7. 还不确定的地方
 
-- 板子在这台 Mac 上实际显示的串口名：官方没写，板子也还没接上，要等插上后用 `ls /dev/cu.*` 确认。
+- 板子在这台 Mac 上实际显示的串口名：官方没写，要等插上后用 `ls /dev/cu.*` 确认。
 - USB 转 UART 桥接芯片型号：用户指南没写，型号 CP2102N 来自官方原理图。
 - Mac 这一侧用什么线：官方只写了“标准 A 型转 Type-C 型”，没讲 Mac 的 USB-C 口怎么接。
 - LCD 子板的插接方向：官方只写了“连接至 LCD 子板连接器”，没有写方向细节。

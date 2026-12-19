@@ -1,4 +1,7 @@
-# Mac 上搭建 ESP32-S31-Korvo-1 开发环境
+# Mac 开发环境搭建：ESP-IDF 安装与烧录 / 监视速查
+
+> **本文定位**：Mac 开发环境安装与烧录 / 监视速查，**以 ESP-IDF ≥ 6.1 正式路线为主**，附 Arduino 参考。
+> **分工**：硬件接线、串口识别与首次上板验证见 [Mac连接Korvo说明.md](Mac连接Korvo说明.md)；接线、串口名、下载模式以那一份为准。somaX 正式开发路线为 **ESP-IDF ≥ 6.1**，Arduino 仅作快速验证串口和 GPIO37 RGB LED 的可选入门路径（示例见 [Mac连接Korvo说明.md](Mac连接Korvo说明.md) 第 2～3 章）。
 
 适用硬件：ESP32-S31-Korvo-1 V1.1（板载 ESP32-S31-WROOM-3：16 MB Flash + 16 MB PSRAM），配套 4.3 英寸 LCD 子板 ESP32-S3-LCD-EV-Board-SUB3。  
 适用电脑：MacBook Pro（Apple Silicon，arm64，macOS 26.6.2），用户目录 `/Users/zhiyongchen`。  
@@ -17,8 +20,8 @@
 2. **ESP-IDF**：官方推荐用 **ESP-IDF Installation Manager（EIM）** 安装（适用于 IDF v6.0 及更新）。芯片目标名是 `esp32s31`。**ESP-IDF v6.1** 起加入 ESP32-S31（发布说明写的是 preview support）；当前稳定文档对应 **v6.1.1**。
 3. **Arduino**：官方 Arduino-ESP32 **4.0.0**（基于 ESP-IDF v6.1.1）起支持 ESP32-S31；板子菜单名是 **ESP32S31 Dev Module**，**没有** Korvo-1 专用项。稳定包地址见第 5 节。
 4. **板载有摄像头**：用户指南写明 onboard DVP camera，包装含已安装的摄像头模组。不是「没有摄像头」。
-5. **板载 RGB LED 在 GPIO37**，是**可寻址 RGB LED**（用户指南；BSP/出厂示例按 WS2812 驱动），不是普通「拉高/拉低」的 GPIO 灯。本文最小示例用**串口输出**，避免写成错误的点灯方式。
-6. 接线、找串口、`screen` 监视：见 [Mac连接Korvo说明.md](./Mac连接Korvo说明.md)。串口名要等板子插上后用插拔对比确认；下文用 `PORT` 占位。
+5. **板载 RGB LED 在 GPIO37**，是**可寻址 RGB LED**（用户指南；BSP/出厂示例按 WS2812 驱动），不是普通「拉高/拉低」的 GPIO 灯。本文最小示例用**串口输出**；Arduino 驱动 GPIO37 RGB LED 的例子（Arduino 核心的 `rgbLedWrite(37, r, g, b)`，不用 `LED_BUILTIN` / `RGB_BUILTIN`）见 [Mac连接Korvo说明.md](Mac连接Korvo说明.md) 3.3 节，该例子尚未在板上验证。
+6. 接线、找串口、`screen` 监视：见 [Mac连接Korvo说明.md](./Mac连接Korvo说明.md) 第 1、4 章。串口名要等板子插上后用插拔对比确认；下文用 `PORT` 占位。
 
 ---
 
@@ -294,7 +297,7 @@ arduino-cli monitor -p PORT -c baudrate=115200
 
 说明：`FlashSize=16M` 对应 boards.txt 中 `menu.FlashSize.16M`。若本机选项名不同，先运行 `arduino-cli board details -b esp32:esp32:esp32s31` 查看。
 
-**不提供**未经验证的第三方 WS2812 库点灯示例。若要用 Arduino 驱 GPIO37 彩灯，需自行选用明确支持该协议的库，并把数据脚设为 **37**，以该库文档为准。
+**Arduino 点灯**：用 Arduino 核心自带的 `rgbLedWrite()` 驱动 GPIO37 RGB LED 的例子见 [Mac连接Korvo说明.md](Mac连接Korvo说明.md) 3.3 节。注意通用板型 **ESP32S31 Dev Module** 的 `RGB_BUILTIN` 是 GPIO60，不是 Korvo-1 的 GPIO37，所以不要用 `LED_BUILTIN` / `RGB_BUILTIN`。该例子尚未在板上验证；不使用未经验证的第三方 WS2812 库。
 
 ---
 
