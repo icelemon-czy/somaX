@@ -1,0 +1,9 @@
+#pragma once
+/**
+ * Copy this file to wifi_local.h and fill in your home 2.4 GHz Wi-Fi.
+ * wifi_local.h is gitignored and must never be committed.
+ *
+ *   cp main/wifi_local.h.example main/wifi_local.h
+ */
+#define SOMAX_WIFI_LOCAL_SSID     "YourHomeWiFi"
+#define SOMAX_WIFI_LOCAL_PASSWORD "YourPassword"

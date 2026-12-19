@@ -1,0 +1,375 @@
+import { EventEmitter } from "node:events";
+import { spawn, type ChildProcess } from "node:child_process";
+import type { TaskStatus, UiTaskMessage } from "../protocol/types.js";
+import { loadPersistedState, savePersistedState } from "../config.js";
+import { parseStreamJsonLine, sanitizeSpokenText } from "./stream-parser.js";
+import type { TaskRecord, WorkerSpawnFn } from "./types.js";
+
+export interface WorkerRunnerOptions {
+  workerDir: string;
+  statePath?: string;
+  command?: string;
+  taskTimeoutMs?: number;
+  killGraceMs?: number;
+  spawnFn?: WorkerSpawnFn;
+}
+
+export interface WorkerRunnerEvents {
+  task: [msg: UiTaskMessage, record: TaskRecord];
+  result: [record: TaskRecord, summary: string];
+  notice: [record: TaskRecord, message: string];
+}
+
+export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
+  private readonly workerDir: string;
+  private readonly statePath?: string;
+  private readonly command: string;
+  private readonly taskTimeoutMs: number;
+  private readonly killGraceMs: number;
+  private readonly spawnFn: WorkerSpawnFn;
+
+  private sessionId?: string;
+  private taskSeq = 0;
+  private readonly tasks = new Map<string, TaskRecord>();
+  private readonly queue: TaskRecord[] = [];
+  private activeTask: TaskRecord | null = null;
+  private activeProc: ChildProcess | null = null;
+  private activeTimer: NodeJS.Timeout | null = null;
+  private activeKillTimer: NodeJS.Timeout | null = null;
+  private activeOutcomeOverride: TaskStatus | null = null;
+
+  constructor(opts: WorkerRunnerOptions) {
+    super();
+    this.workerDir = opts.workerDir;
+    this.statePath = opts.statePath;
+    this.command = opts.command ?? "claude";
+    this.taskTimeoutMs = opts.taskTimeoutMs ?? 900_000;
+    this.killGraceMs = opts.killGraceMs ?? 3_000;
+    this.spawnFn = opts.spawnFn ?? ((cmd, args, o) => spawn(cmd, args, { ...o, stdio: ["ignore", "pipe", "pipe"] }));
+
+    if (this.statePath) {
+      const st = loadPersistedState(this.statePath);
+      if (st.workerSessionId) {
+        this.sessionId = st.workerSessionId;
+      }
+    }
+  }
+
+  getSessionId(): string | undefined {
+    return this.sessionId;
+  }
+
+  getTask(taskId: string): TaskRecord | undefined {
+    return this.tasks.get(taskId);
+  }
+
+  listTasks(): TaskRecord[] {
+    return Array.from(this.tasks.values());
+  }
+
+  getPendingCount(): number {
+    return (this.activeTask ? 1 : 0) + this.queue.length;
+  }
+
+  getTaskCount(): number {
+    return this.tasks.size;
+  }
+
+  toUiTask(record: TaskRecord): UiTaskMessage {
+    const msg: UiTaskMessage = {
+      type: "ui.task",
+      task_id: record.taskId,
+      text: record.text,
+      status: record.status,
+      started_at: record.startedAt,
+      pending: this.getPendingCount(),
+      task_count: this.getTaskCount()
+    };
+    if (record.progress) {
+      msg.progress = record.progress;
+    }
+    return msg;
+  }
+
+  getSnapshotTasks(): UiTaskMessage[] {
+    return this.listTasks().map((r) => this.toUiTask(r));
+  }
+
+  enqueue(text: string): TaskRecord {
+    const taskId = `t#${++this.taskSeq}`;
+    const record: TaskRecord = {
+      taskId,
+      text: text.trim(),
+      status: "queued",
+      progress: "排队等待处理",
+      startedAt: Date.now()
+    };
+    this.tasks.set(taskId, record);
+    this.queue.push(record);
+    this.emit("task", this.toUiTask(record), record);
+    this.pump();
+    return record;
+  }
+
+  cancel(taskId?: string): { ok: boolean; taskId?: string; reason?: string } {
+    if (taskId) {
+      // Check queued tasks first
+      const qIdx = this.queue.findIndex((t) => t.taskId === taskId);
+      if (qIdx >= 0) {
+        const [rec] = this.queue.splice(qIdx, 1);
+        rec.status = "cancelled";
+        rec.progress = "已取消";
+        rec.finishedAt = Date.now();
+        this.emit("task", this.toUiTask(rec), rec);
+        return { ok: true, taskId: rec.taskId };
+      }
+      if (this.activeTask && this.activeTask.taskId === taskId) {
+        this.terminateActive("cancelled");
+        return { ok: true, taskId };
+      }
+      return { ok: false, reason: "未找到进行中或排队中的任务" };
+    }
+
+    // Cancel active task if no id specified, else last queued
+    if (this.activeTask) {
+      const id = this.activeTask.taskId;
+      this.terminateActive("cancelled");
+      return { ok: true, taskId: id };
+    }
+    const lastQueued = this.queue.pop();
+    if (lastQueued) {
+      lastQueued.status = "cancelled";
+      lastQueued.progress = "已取消";
+      lastQueued.finishedAt = Date.now();
+      this.emit("task", this.toUiTask(lastQueued), lastQueued);
+      return { ok: true, taskId: lastQueued.taskId };
+    }
+    return { ok: false, reason: "当前没有可取消的任务" };
+  }
+
+  shutdown(): void {
+    for (const q of this.queue.splice(0)) {
+      q.status = "cancelled";
+      q.finishedAt = Date.now();
+    }
+    if (this.activeTask) {
+      this.terminateActive("cancelled");
+    }
+  }
+
+  private persistSessionId(sid: string): void {
+    this.sessionId = sid;
+    if (!this.statePath) return;
+    try {
+      const prev = loadPersistedState(this.statePath);
+      savePersistedState(this.statePath, { ...prev, workerSessionId: sid });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  private pump(): void {
+    if (this.activeTask || this.queue.length === 0) return;
+    const next = this.queue.shift()!;
+    this.runTask(next, Boolean(this.sessionId), false);
+  }
+
+  private buildArgs(prompt: string, useResume: boolean): string[] {
+    const args = [
+      "-p",
+      prompt,
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--permission-prompts",
+      "none"
+    ];
+    if (useResume && this.sessionId) {
+      args.push("--resume", this.sessionId);
+    }
+    return args;
+  }
+
+  private runTask(record: TaskRecord, useResume: boolean, isRetryWithoutResume: boolean): void {
+    this.activeTask = record;
+    this.activeOutcomeOverride = null;
+    record.status = "running";
+    record.progress = "正在启动处理";
+    this.emit("task", this.toUiTask(record), record);
+
+    const args = this.buildArgs(record.text, useResume);
+    let proc: ChildProcess;
+    try {
+      proc = this.spawnFn(this.command, args, {
+        cwd: this.workerDir,
+        env: { ...process.env }
+      });
+    } catch (err) {
+      record.status = "failed";
+      record.error = String(err);
+      record.progress = "启动后台任务失败";
+      record.finishedAt = Date.now();
+      this.activeTask = null;
+      this.emit("task", this.toUiTask(record), record);
+      this.pump();
+      return;
+    }
+
+    this.activeProc = proc;
+    let stdoutBuf = "";
+    let stderrBuf = "";
+    let sawPermissionDenied = false;
+    let lastAssistantText = "";
+    let finalResultText = "";
+    let finalResultOk: boolean | null = null;
+
+    this.activeTimer = setTimeout(() => {
+      this.terminateActive("timeout");
+    }, this.taskTimeoutMs);
+
+    const handleLine = (line: string) => {
+      const parsed = parseStreamJsonLine(line);
+      for (const ev of parsed) {
+        if (ev.kind === "init") {
+          record.sessionId = ev.sessionId;
+          this.persistSessionId(ev.sessionId);
+        } else if (ev.kind === "progress") {
+          lastAssistantText = ev.text;
+          record.progress = ev.text;
+          this.emit("task", this.toUiTask(record), record);
+        } else if (ev.kind === "permission_denied") {
+          sawPermissionDenied = true;
+          record.progress = "需要在电脑上确认权限";
+          this.emit("task", this.toUiTask(record), record);
+        } else if (ev.kind === "result") {
+          if (ev.sessionId) {
+            record.sessionId = ev.sessionId;
+            this.persistSessionId(ev.sessionId);
+          }
+          if (ev.permissionDenied) {
+            sawPermissionDenied = true;
+          }
+          finalResultOk = ev.ok;
+          finalResultText = ev.text;
+        }
+      }
+    };
+
+    proc.stdout?.on("data", (chunk: Buffer) => {
+      stdoutBuf += chunk.toString("utf8");
+      let nl = stdoutBuf.indexOf("\n");
+      while (nl >= 0) {
+        const line = stdoutBuf.slice(0, nl);
+        stdoutBuf = stdoutBuf.slice(nl + 1);
+        handleLine(line);
+        nl = stdoutBuf.indexOf("\n");
+      }
+    });
+
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      stderrBuf += chunk.toString("utf8");
+      if (stderrBuf.length > 4096) {
+        stderrBuf = stderrBuf.slice(-4096);
+      }
+    });
+
+    const finalize = (code: number | null, errObj?: Error) => {
+      if (this.activeProc !== proc) return;
+      if (stdoutBuf.trim()) handleLine(stdoutBuf);
+      this.clearTimers();
+      this.activeProc = null;
+
+      // If --resume failed due to missing/corrupt session, retry once with a fresh session
+      if (
+        useResume &&
+        !isRetryWithoutResume &&
+        this.activeOutcomeOverride === null &&
+        code !== 0 &&
+        /no conversation found|session.*not found|invalid session|resume/i.test(
+          stderrBuf + " " + finalResultText
+        )
+      ) {
+        this.sessionId = undefined;
+        this.runTask(record, false, true);
+        return;
+      }
+
+      const override = this.activeOutcomeOverride;
+      this.activeTask = null;
+      this.activeOutcomeOverride = null;
+      record.finishedAt = Date.now();
+
+      if (override === "cancelled") {
+        record.status = "cancelled";
+        record.progress = "已取消";
+        this.emit("task", this.toUiTask(record), record);
+      } else if (override === "timeout") {
+        record.status = "timeout";
+        record.progress = "任务超时已中止";
+        this.emit("task", this.toUiTask(record), record);
+        this.emit("result", record, "刚才的后台任务超时了，我先帮你停掉了。");
+      } else if (sawPermissionDenied) {
+        record.status = "needs_user";
+        record.progress = "需要在电脑上处理";
+        const spoken =
+          sanitizeSpokenText(finalResultText || lastAssistantText, 120) ||
+          "这件事超出了自动权限，需要你在电脑上处理。";
+        record.summary = spoken;
+        this.emit("task", this.toUiTask(record), record);
+        this.emit("notice", record, "这件事需要你在电脑上处理");
+        this.emit("result", record, spoken);
+      } else if (errObj || (code !== 0 && finalResultOk !== true) || finalResultOk === false) {
+        record.status = "failed";
+        record.error = errObj ? errObj.message : stderrBuf.trim() || `exit code ${code}`;
+        record.progress = "处理失败";
+        const summary =
+          sanitizeSpokenText(finalResultText, 120) || "后台任务执行失败了，你可以稍后在电脑上看看。";
+        record.summary = summary;
+        this.emit("task", this.toUiTask(record), record);
+        this.emit("result", record, summary);
+      } else {
+        record.status = "done";
+        record.progress = undefined;
+        const summary =
+          sanitizeSpokenText(finalResultText || lastAssistantText, 160) || "后台任务已经完成了。";
+        record.summary = summary;
+        this.emit("task", this.toUiTask(record), record);
+        this.emit("result", record, summary);
+      }
+
+      this.pump();
+    };
+
+    proc.on("error", (err) => finalize(1, err));
+    proc.on("close", (code) => finalize(code));
+  }
+
+  private terminateActive(reason: "cancelled" | "timeout"): void {
+    if (!this.activeProc) return;
+    this.activeOutcomeOverride = reason;
+    const proc = this.activeProc;
+    try {
+      proc.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+    this.activeKillTimer = setTimeout(() => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }, this.killGraceMs);
+  }
+
+  private clearTimers(): void {
+    if (this.activeTimer) {
+      clearTimeout(this.activeTimer);
+      this.activeTimer = null;
+    }
+    if (this.activeKillTimer) {
+      clearTimeout(this.activeKillTimer);
+      this.activeKillTimer = null;
+    }
+  }
+}

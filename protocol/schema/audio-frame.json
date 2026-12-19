@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://somax.local/protocol/v1/audio-frame.json",
+  "title": "somaX Binary Audio Frame Specification v1",
+  "version": 1,
+  "endianness": "little",
+  "magic": {
+    "hex": "0x5853",
+    "bytes": [
+      83,
+      88
+    ],
+    "ascii": "SX"
+  },
+  "headerBytes": 14,
+  "fields": [
+    {
+      "name": "magic",
+      "offset": 0,
+      "size": 2,
+      "type": "uint16le",
+      "value": 22611
+    },
+    {
+      "name": "ver",
+      "offset": 2,
+      "size": 1,
+      "type": "uint8",
+      "value": 1
+    },
+    {
+      "name": "kind",
+      "offset": 3,
+      "size": 1,
+      "type": "uint8",
+      "enum": {
+        "uplink": 1,
+        "downlink": 2,
+        "cue": 3
+      }
+    },
+    {
+      "name": "seq",
+      "offset": 4,
+      "size": 4,
+      "type": "uint32le"
+    },
+    {
+      "name": "response_id_hash",
+      "offset": 8,
+      "size": 4,
+      "type": "uint32le",
+      "algorithm": "fnv1a-32"
+    },
+    {
+      "name": "length",
+      "offset": 12,
+      "size": 2,
+      "type": "uint16le"
+    }
+  ],
+  "formats": {
+    "uplink": {
+      "kind": 1,
+      "sampleRateHz": 16000,
+      "channels": 1,
+      "bitsPerSample": 16,
+      "encoding": "pcm16le",
+      "frameDurationMs": 20,
+      "samplesPerFrame": 320,
+      "bytesPerFrame": 640
+    },
+    "downlink": {
+      "kind": 2,
+      "sampleRateHz": 24000,
+      "channels": 1,
+      "bitsPerSample": 16,
+      "encoding": "pcm16le",
+      "frameDurationMs": 20,
+      "samplesPerFrame": 480,
+      "bytesPerFrame": 960
+    },
+    "cue": {
+      "kind": 3,
+      "sampleRateHz": 24000,
+      "channels": 1,
+      "bitsPerSample": 16,
+      "encoding": "pcm16le",
+      "frameDurationMs": 20,
+      "samplesPerFrame": 480,
+      "bytesPerFrame": 960
+    }
+  },
+  "mdns": {
+    "serviceType": "_somax._tcp",
+    "domain": "local",
+    "defaultPort": 8765,
+    "wsPath": "/ws",
+    "txt": {
+      "ver": "1",
+      "proto": "somax-ws-v1",
+      "path": "/ws",
+      "pairing": "1"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+menu "somaX Application"
+
+    config SOMAX_BRINGUP_ONLY
+        bool "Stage 0 hardware bring-up dashboard only"
+        default n
+        help
+            When enabled, boot into the Stage 0 ADC/touch/mic diagnostic
+            dashboard and skip Wi-Fi / WebSocket / companion UI.
+
+    config SOMAX_WIFI_SSID
+        string "Fallback Wi-Fi SSID (used when NVS and wifi_local.h are empty)"
+        default ""
+        depends on !SOMAX_BRINGUP_ONLY
+
+    config SOMAX_WIFI_PASSWORD
+        string "Fallback Wi-Fi password"
+        default ""
+        depends on !SOMAX_BRINGUP_ONLY
+
+    config SOMAX_GATEWAY_HOST
+        string "Manual gateway host fallback (IP or hostname)"
+        default ""
+        depends on !SOMAX_BRINGUP_ONLY
+        help
+            Used when mDNS discovery fails and NVS has no saved gateway.
+
+    config SOMAX_GATEWAY_PORT
+        int "Manual gateway port fallback"
+        default 8765
+        range 1 65535
+        depends on !SOMAX_BRINGUP_ONLY
+
+    config SOMAX_ENABLE_SPEAKER
+        bool "Enable speaker amp (PA_CTRL) for downlink playback"
+        default n
+        help
+            Keep disabled until the 4 Ohm speaker arrives (Stage 4).
+            When disabled, PA_CTRL stays LOW and downlink audio is only
+            buffered/validated, never played.
+
+    config SOMAX_FIRMWARE_VERSION
+        string "Firmware version reported in hello"
+        default "0.3.0"
+
+endmenu

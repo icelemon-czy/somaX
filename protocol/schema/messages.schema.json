@@ -1,0 +1,659 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://somax.local/protocol/v1/messages.schema.json",
+  "title": "somaX JSON Control & UI Messages v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/hello"
+    },
+    {
+      "$ref": "#/$defs/hello_ack"
+    },
+    {
+      "$ref": "#/$defs/pair.request"
+    },
+    {
+      "$ref": "#/$defs/pair.ack"
+    },
+    {
+      "$ref": "#/$defs/call.start"
+    },
+    {
+      "$ref": "#/$defs/call.hangup"
+    },
+    {
+      "$ref": "#/$defs/audio.mute"
+    },
+    {
+      "$ref": "#/$defs/volume"
+    },
+    {
+      "$ref": "#/$defs/barge_in"
+    },
+    {
+      "$ref": "#/$defs/audio.flush"
+    },
+    {
+      "$ref": "#/$defs/cue"
+    },
+    {
+      "$ref": "#/$defs/ui.state"
+    },
+    {
+      "$ref": "#/$defs/ui.user_transcript"
+    },
+    {
+      "$ref": "#/$defs/ui.assistant_caption"
+    },
+    {
+      "$ref": "#/$defs/ui.task"
+    },
+    {
+      "$ref": "#/$defs/ui.result"
+    },
+    {
+      "$ref": "#/$defs/ui.stats"
+    },
+    {
+      "$ref": "#/$defs/ui.error"
+    },
+    {
+      "$ref": "#/$defs/ui.notice"
+    },
+    {
+      "$ref": "#/$defs/ui.session"
+    },
+    {
+      "$ref": "#/$defs/ping"
+    },
+    {
+      "$ref": "#/$defs/pong"
+    }
+  ],
+  "$defs": {
+    "callState": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "connecting",
+        "listening",
+        "user_speaking",
+        "responding",
+        "ended"
+      ]
+    },
+    "taskStatus": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "done",
+        "failed",
+        "cancelled",
+        "timeout",
+        "needs_user"
+      ]
+    },
+    "hello": {
+      "type": "object",
+      "required": [
+        "type",
+        "protocol_version",
+        "firmware_version",
+        "device_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "hello"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "firmware_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "token": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "screen_width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "screen_height": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "aec": {
+              "type": "boolean"
+            },
+            "local_vad": {
+              "type": "boolean"
+            },
+            "speaker": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "hello_ack": {
+      "type": "object",
+      "required": [
+        "type",
+        "protocol_version",
+        "session_id",
+        "paired",
+        "snapshot"
+      ],
+      "properties": {
+        "type": {
+          "const": "hello_ack"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "paired": {
+          "type": "boolean"
+        },
+        "snapshot": {
+          "type": "object",
+          "required": [
+            "state",
+            "session",
+            "tasks"
+          ],
+          "properties": {
+            "state": {
+              "$ref": "#/$defs/ui.state"
+            },
+            "session": {
+              "$ref": "#/$defs/ui.session"
+            },
+            "tasks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ui.task"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "pair.request": {
+      "type": "object",
+      "required": [
+        "type",
+        "code",
+        "device_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "pair.request"
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[0-9]{6}$"
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "pair.ack": {
+      "type": "object",
+      "required": [
+        "type",
+        "ok"
+      ],
+      "properties": {
+        "type": {
+          "const": "pair.ack"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "token": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "call.start": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "call.start"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "touch",
+            "button",
+            "cli",
+            "wake"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "call.hangup": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "call.hangup"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "audio.mute": {
+      "type": "object",
+      "required": [
+        "type",
+        "muted"
+      ],
+      "properties": {
+        "type": {
+          "const": "audio.mute"
+        },
+        "muted": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "volume": {
+      "type": "object",
+      "required": [
+        "type",
+        "level"
+      ],
+      "properties": {
+        "type": {
+          "const": "volume"
+        },
+        "level": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "barge_in": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "barge_in"
+        },
+        "response_id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "local_vad",
+            "server_vad",
+            "manual"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "audio.flush": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "audio.flush"
+        },
+        "response_id": {
+          "type": "string"
+        },
+        "response_id_hash": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "cue": {
+      "type": "object",
+      "required": [
+        "type",
+        "name"
+      ],
+      "properties": {
+        "type": {
+          "const": "cue"
+        },
+        "name": {
+          "type": "string",
+          "enum": [
+            "call_start",
+            "call_end",
+            "task_done",
+            "notice"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.state": {
+      "type": "object",
+      "required": [
+        "type",
+        "call"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.state"
+        },
+        "call": {
+          "$ref": "#/$defs/callState"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "reconnecting": {
+          "type": "boolean"
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.user_transcript": {
+      "type": "object",
+      "required": [
+        "type",
+        "item_id",
+        "text",
+        "ok"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.user_transcript"
+        },
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.assistant_caption": {
+      "type": "object",
+      "required": [
+        "type",
+        "response_id",
+        "delta",
+        "done"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.assistant_caption"
+        },
+        "response_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "delta": {
+          "type": "string"
+        },
+        "done": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "chat",
+            "result",
+            "farewell"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.task": {
+      "type": "object",
+      "required": [
+        "type",
+        "task_id",
+        "text",
+        "status",
+        "pending",
+        "task_count"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.task"
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/taskStatus"
+        },
+        "progress": {
+          "type": "string"
+        },
+        "started_at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "task_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.result": {
+      "type": "object",
+      "required": [
+        "type",
+        "task_id",
+        "summary"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.result"
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.stats": {
+      "type": "object",
+      "required": [
+        "type",
+        "heard_count",
+        "task_count",
+        "duration"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.stats"
+        },
+        "heard_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "task_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.error": {
+      "type": "object",
+      "required": [
+        "type",
+        "code",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.error"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.notice": {
+      "type": "object",
+      "required": [
+        "type",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.notice"
+        },
+        "code": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.session": {
+      "type": "object",
+      "required": [
+        "type",
+        "worker",
+        "model",
+        "voice"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.session"
+        },
+        "worker": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "voice": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ping": {
+      "type": "object",
+      "required": [
+        "type",
+        "ts"
+      ],
+      "properties": {
+        "type": {
+          "const": "ping"
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "pong": {
+      "type": "object",
+      "required": [
+        "type",
+        "ts"
+      ],
+      "properties": {
+        "type": {
+          "const": "pong"
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
