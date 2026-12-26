@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://somax.local/protocol/v1/messages.schema.json",
-  "title": "somaX JSON Control & UI Messages v1",
+  "$id": "https://lulu.local/protocol/v1/messages.schema.json",
+  "title": "Soma JSON Control & UI Messages v1",
   "oneOf": [
     {
       "$ref": "#/$defs/hello"
@@ -23,6 +23,9 @@
     },
     {
       "$ref": "#/$defs/audio.mute"
+    },
+    {
+      "$ref": "#/$defs/ui.dnd"
     },
     {
       "$ref": "#/$defs/volume"
@@ -68,6 +71,12 @@
     },
     {
       "$ref": "#/$defs/pong"
+    },
+    {
+      "$ref": "#/$defs/device.control"
+    },
+    {
+      "$ref": "#/$defs/ui.mood"
     }
   ],
   "$defs": {
@@ -523,6 +532,10 @@
         },
         "summary": {
           "type": "string"
+        },
+        "detail": {
+          "type": "string",
+          "description": "Optional longer result text for the device task tab; summary stays the spoken summary."
         }
       },
       "additionalProperties": false
@@ -651,6 +664,95 @@
         "ts": {
           "type": "integer",
           "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "device.control": {
+      "type": "object",
+      "required": [
+        "type",
+        "action"
+      ],
+      "properties": {
+        "type": {
+          "const": "device.control"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "camera_on",
+            "camera_off",
+            "capture_photo",
+            "set_volume",
+            "volume_up",
+            "volume_down",
+            "mute_speaker",
+            "unmute_speaker",
+            "open_page"
+          ]
+        },
+        "volume": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "companion",
+            "history",
+            "settings",
+            "selftest"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "maxLength": 47
+        },
+        "keep_camera_on": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.mood": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.mood"
+        },
+        "mood": {
+          "type": "string",
+          "enum": [
+            "happy",
+            "curious",
+            "sleepy"
+          ]
+        },
+        "hour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.dnd": {
+      "type": "object",
+      "required": [
+        "type",
+        "enabled"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.dnd"
+        },
+        "enabled": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

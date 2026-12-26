@@ -1,22 +1,24 @@
-# Mac 网关与云端对接：独立 somaX 网关、百炼 Qwen 与本地 somaxWorker
+# Mac 网关与云端对接：独立 Soma 网关、百炼 Qwen 与本地 somaxWorker
 
-> 2026-12-19 重写：架构定为「**独立 somaX Mac 网关（`somaX/gateway/`）+ 百炼 Qwen 实时语音 + Mac 上新建的独立 Claude Project `somaxWorker`**」。somaX 是完全独立的项目，运行时**不连接、不调用、也不修改**任何其他语音项目。
+> 2026-12-19 重写：架构定为「**独立 Soma Mac 网关（`gateway/`）+ 百炼 Qwen 实时语音 + Mac 上新建的独立 Claude Project `somaxWorker`**」。Soma 是完全独立的项目，运行时**不连接、不调用、也不修改**任何其他语音项目。
 > 来源：原后端设计文档（2026-12-19 按「设备端 / 主机端 / 通信协议」分层重构时拆分）。拆分时保留了原来的章节编号，文中「第 N 节」仍指原编号；章节在另一份文档里的，已在旁边注明：
 > - 本文（主机端与系统架构）：第 1～4、7～10、12、13 节，以及第 2 节的四方分工；
 > - [板上固件与音频.md](../01-device/板上固件与音频.md)（设备端固件）：第 2 节的「板上固件框架」、第 5、11 节；
 > - [板与网关通信协议.md](../03-protocol/板与网关通信协议.md)（两端接口）：第 6 节。
 >
-> 标「已定」的是用户已拍板的事项（见[查漏补缺与待决清单.md](../05-decisions/查漏补缺与待决清单.md)第 6 节）；标「推荐默认」的是建议值，用户尚未逐项确认；标「待定」的还要用户决定。文中 `somaxWorker` 的目录目前**尚未创建**，等用户确认后再初始化。
+> 标「已定」的是用户已拍板的事项（见[查漏补缺与待决清单.md](../05-decisions/查漏补缺与待决清单.md)第 6 节）；标「推荐默认」的是建议值，用户尚未逐项确认；标「待定」的还要用户决定。`somaxWorker` 已创建，位于 `/Users/zhiyongchen/Projects/somaxWorker`。
+> 2026-12-25 补充：网关内新增了本地记忆中枢、唤醒词检测、摄像头视觉和主动陪伴逻辑，见[本地记忆中枢.md](本地记忆中枢.md)。记忆验收尚未完成（真实 `daily/` 仍为空）。
+> 2026-12-25 再补充：网关新增心跳机制，让 Soma 平时也有自己的节奏：默认每 15 分钟一次，大多数时候安静，偶尔在屏幕上显示一个结合时间、最近对话和记忆的小想法，并配合表情；勿扰、会话中、安静时段（默认 23:00–07:00）和冷却期内不冒泡，从不说话。心跳开启时接管原来每小时一次的固定视觉气泡。复用已刷固件支持的 `ui.notice`（`code: visual`）和 `ui.mood`，不需要重新刷固件，重启网关后生效。详见[心跳机制与陪伴节奏.md](心跳机制与陪伴节奏.md)。
 
 ## 1. 目标与范围
 
-在桌面上的 ESP32-S31-Korvo-1 上做一个语音陪伴助手，背后由 Mac 上独立的 somaX 网关和本地 Claude Project `somaxWorker` 支撑：
+在桌面上的 ESP32-S31-Korvo-1 上做一个语音陪伴助手，背后由 Mac 上独立的 Soma 网关和本地 Claude Project `somaxWorker` 支撑：
 
 - 开始聊天后，板上双麦克风一直开着，由云端 VAD 判断每句话的起止；不用唤醒词，也不用按住说话（推荐默认，D8）。
 - 全双工，可以随时开口插话打断正在播报的回答；板上本地 VAD 检测到用户开口就**立即本地停播**，不等云端或网关的通知。
 - 日常闲聊由百炼的 Qwen 实时语音模型当场回答；要动手的事（写代码、跑命令、查资料、整理文件）由网关异步派给 Mac 上的 `somaxWorker`，做完后结果以口语化方式读出来。
 - 说结束口令、按「结束聊天」或 MODE/PLAY 长按，或安静 10 分钟后结束。
-- 口头说「同意」不能批准任何权限；屏幕和按键上也不放批准入口。超出 `somaxWorker` 白名单的敏感操作不自动放行，由小伴口头提示用户去电脑上处理。
+- 口头说「同意」不能批准任何权限；屏幕和按键上也不放批准入口。超出 `somaxWorker` 白名单的敏感操作不自动放行，由Soma口头提示用户去电脑上处理。
 - 4.3 英寸 800×480 触摸屏作为状态面板，显示状态、字幕、`somaxWorker` 的工作进度，并提供开始、结束、静音、音量等触控操作。
 
 不在范围：一块板同时接多个 worker 会话（列为后续可选）；手机网页配网（后续扩展，开发期先按家庭 Wi-Fi 配置，见 D6）。
@@ -27,8 +29,8 @@
 
 | 部分 | 职责 |
 | --- | --- |
-| **设备端：Korvo-1 整机（硬件 + `firmware/`）** | 双麦采集、esp-sr AEC 回声消除、本地 VAD（检测到用户开口立即本地停播）、音频播放、4 个实体按键、RGB 灯、LVGL 界面与实时角色「小伴」；通过局域网 WebSocket 与 Mac 网关通信 |
-| **主机端：somaX 网关（`somaX/gateway/`，完全独立）** | 持有到百炼 Qwen 实时语音的 WSS 连接；在板子和 Qwen 之间转发上 / 下行音频；汇总所有状态、实时字幕、任务进度，通过局域网 WebSocket 推给 Korvo-1 屏幕；管理与本地 `somaxWorker` 的异步任务调度与并发；保存百炼 API Key 和配对令牌 |
+| **设备端：Korvo-1 整机（硬件 + `firmware/`）** | 双麦采集、esp-sr AEC 回声消除、本地 VAD（检测到用户开口立即本地停播）、音频播放、4 个实体按键、RGB 灯、LVGL 界面与实时角色「Soma」；通过局域网 WebSocket 与 Mac 网关通信 |
+| **主机端：Soma 网关（`gateway/`，完全独立）** | 持有到百炼 Qwen 实时语音的 WSS 连接；在板子和 Qwen 之间转发上 / 下行音频；汇总所有状态、实时字幕、任务进度，通过局域网 WebSocket 推给 Korvo-1 屏幕；管理与本地 `somaxWorker` 的异步任务调度与并发；保存百炼 API Key 和配对令牌 |
 | **主机端：`somaxWorker`（Mac 上新建的独立 Claude Project）** | 真正干活的后台 worker：在自己的项目目录里按 `CLAUDE.md`、工作文件、记忆和 `.claude/settings.json` 执行网关派来的任务，流式输出进度，完成后给出结果 |
 | **云端：百炼 Qwen 实时语音** | 语音识别（听写）、日常闲聊回答、语音合成、通过 tool calling 判断何时把活派给 `somaxWorker`、把结果口语化播报 |
 
@@ -36,9 +38,9 @@
 
 ```mermaid
 flowchart LR
-  dev["设备端：Korvo-1 整机<br/>双麦 · AEC · 本地 VAD · 播放 · 按键/RGB · LVGL 小伴"]
+  dev["设备端：Korvo-1 整机<br/>双麦 · AEC · 本地 VAD · 播放 · 按键/RGB · LVGL Soma"]
   subgraph mac ["主机端：Mac"]
-    gw["somaX 网关 somaX/gateway/<br/>音频转发 · 状态/字幕/任务汇总 · 任务调度"]
+    gw["Soma 网关 gateway/<br/>音频转发 · 状态/字幕/任务汇总 · 任务调度"]
     worker["somaxWorker<br/>独立 Claude Project"]
     gw -->|"无头 CLI：claude -p … stream-json"| worker
     worker -->|"stream-json 进度 / 结果"| gw
@@ -50,7 +52,7 @@ flowchart LR
 
 ## 3. Qwen 实时连接放在哪里：已定方案 B
 
-**已定（D1）：方案 B**——由独立的 somaX Mac 网关持有到 Qwen 的连接，板子只做收音、播放和显示。方案 A（板子直连 Qwen）不采用。
+**已定（D1）：方案 B**——由独立的 Soma Mac 网关持有到 Qwen 的连接，板子只做收音、播放和显示。方案 A（板子直连 Qwen）不采用。
 
 ### 方案 A：板子直连 Qwen（不采用）
 
@@ -64,9 +66,9 @@ flowchart LR
 ### 方案 B：Mac 网关持有 Qwen 连接，板子只收音频和状态（已定）
 
 ```
-[Korvo-1 麦克风] ──LAN 上行音频──► [somaX 网关] ──WSS──► 百炼 Qwen
-[Korvo-1 扬声器] ◄─LAN 下行音频── [somaX 网关] ◄──────────┘
-[Korvo-1 屏幕]   ◄─LAN 状态/字幕/任务事件── [somaX 网关] ◄── stream-json ──► [somaxWorker]
+[Korvo-1 麦克风] ──LAN 上行音频──► [Soma 网关] ──WSS──► 百炼 Qwen
+[Korvo-1 扬声器] ◄─LAN 下行音频── [Soma 网关] ◄──────────┘
+[Korvo-1 屏幕]   ◄─LAN 状态/字幕/任务事件── [Soma 网关] ◄── stream-json ──► [somaxWorker]
 ```
 
 | 维度 | 方案 A：板子直连 Qwen | 方案 B：Mac 网关持有 Qwen 连接 |
@@ -84,15 +86,15 @@ flowchart LR
 
 ## 4. 网关与 worker 形态：已定完全独立
 
-**已定（D2）：** 网关是 `somaX/gateway/` 里**完全独立**的进程，在 Mac 上新建独立的 Claude Project `somaxWorker` 作为后台 worker。somaX 运行时不连接、不调用、也不修改任何其他项目。
+**已定（D2）：** 网关是 `gateway/` 里**完全独立**的进程，在 Mac 上新建独立的 Claude Project `somaxWorker` 作为后台 worker。Soma 运行时不连接、不调用、也不修改任何其他项目。
 
 - 网关只有一个进程，直接对接板子、Qwen 和 `somaxWorker`，链路最短。
 - `somaxWorker` 是一个普通的 Claude Project 目录：有自己的 `CLAUDE.md`、`.claude/settings.json`、工作文件和记忆；网关只通过 Claude Code 的命令行（或 Claude Agent SDK）驱动它，不需要它提供额外的服务接口。
 - 权限由 `somaxWorker/.claude/settings.json` 的白名单控制（见第 7.5 节）。
 
-### 4.1 somaxWorker 目录规划（规划，尚未创建）
+### 4.1 somaxWorker 目录
 
-计划路径：`/Users/zhiyongchen/Projects/somaxWorker`。它在 somaX 仓库之外，是一个独立的工作目录，不放进 somaX 仓库。
+路径：`/Users/zhiyongchen/Projects/somaxWorker`（已创建，含 `CLAUDE.md` 和 `.claude/settings.json`）。它在 Soma 仓库之外，是一个独立的工作目录，不放进 Soma 仓库。
 
 ```
 /Users/zhiyongchen/Projects/somaxWorker/
@@ -119,7 +121,7 @@ claude -p "<任务描述>" --output-format stream-json --verbose --resume <sessi
 
 - `-p`（`--print`）：非交互执行，适合程序调用。
 - `--output-format stream-json`：逐行输出 JSON 事件（需配合 `--verbose`），网关按行解析。
-- 首次任务不带 `--resume`，从输出事件里记下 `session_id`；之后每次派活都带 `--resume <session_id>`，续接同一个 worker 会话，保留上下文（D18）。会话 ID 由网关保存在 somaX 自己的状态目录里。
+- 首次任务不带 `--resume`，从输出事件里记下 `session_id`；之后每次派活都带 `--resume <session_id>`，续接同一个 worker 会话，保留上下文（D18）。会话 ID 由网关保存在 Soma 自己的状态目录里。
 - 权限：配合 `--permission-prompts none`，凡是不在白名单里、原本会弹出确认的操作一律自动拒绝，不会挂起等待；`--permission-mode` 不使用 `bypassPermissions`。
 - 备选：Claude Agent SDK（Python / TypeScript），事件模型相同，适合以后需要更细控制时替换。
 - 网关启动子进程时的工作目录必须是 `somaxWorker`，这样它会读取该目录的 `CLAUDE.md` 和 `.claude/settings.json`。
@@ -180,7 +182,7 @@ claude -p "<任务描述>" --output-format stream-json --verbose --resume <sessi
 ### 7.5 权限边界
 
 - `somaxWorker/.claude/settings.json` 的白名单决定哪些工具和命令可以自动执行；白名单之外的操作在无头模式下被自动拒绝（`--permission-prompts none`），不会等待确认。
-- 被拒绝时，网关把任务标记为「需要在电脑上处理」，屏幕显示提示，小伴口头告诉用户「这件事需要你在电脑上确认」，**不提供**口头批准或屏幕点击同意。
+- 被拒绝时，网关把任务标记为「需要在电脑上处理」，屏幕显示提示，Soma口头告诉用户「这件事需要你在电脑上确认」，**不提供**口头批准或屏幕点击同意。
 - 白名单的具体内容（允许哪些命令、是否允许写文件、是否允许联网）需要用户确认后写入。
 
 ## 8. 重连
@@ -194,8 +196,8 @@ claude -p "<任务描述>" --output-format stream-json --verbose --resume <sessi
 
 ## 9. 安全
 
-- **API Key**：百炼 Qwen 的 Key 存放在 somaX 自己的本地配置 `~/.config/somax/.env`，权限设为仅本人可读（`chmod 600`），不出 Mac，不下发到板子，不提交进仓库。
-- **局域网认证**：板子连接网关时带配对令牌；未配对设备只能进入配对流程。配对令牌由网关生成，保存在 somaX 自己的配置目录和板子 NVS 中。
+- **API Key**：百炼 Qwen 的 Key 存放在 Soma 自己的本地配置 `~/.config/somax/.env`，权限设为仅本人可读（`chmod 600`），不出 Mac，不下发到板子，不提交进仓库。
+- **局域网认证**：板子连接网关时带配对令牌；未配对设备只能进入配对流程。配对令牌由网关生成，保存在 Soma 自己的配置目录和板子 NVS 中。
 - **局域网加密**（推荐默认，D17）：先用明文 WebSocket + 配对令牌（家庭局域网内）；网络不可信时可选 WSS（板子保存网关自签证书指纹）或应用层加密音频。
 - **网关监听范围**：只监听局域网接口，并可用 macOS 防火墙限制。
 - **worker 权限**：由 `somaxWorker/.claude/settings.json` 白名单限制；屏幕、按键、语音都不能批准权限；批准只在 Mac 上由用户本人处理。
@@ -210,16 +212,18 @@ claude -p "<任务描述>" --output-format stream-json --verbose --resume <sessi
 | 音频格式 | 上行 16 kHz PCM16 单声道，下行 24 kHz PCM16 单声道 |
 | 派活 | Qwen 通过 tool calling 调用网关的派活工具；网关把任务（连同用户原话）异步交给 `somaxWorker`，并立即回复 Qwen「已交给后台」 |
 | 回收结果 | 网关从 `somaxWorker` 的 `stream-json` 最终结果事件取得结果，生成口语化摘要后注入 Qwen 会话，由语音模型播报（不念表格、diff、代码、路径） |
-| 人设 | 陪伴口吻：短句、口语、被打断就停、需要权限时提示去电脑上处理 |
+| 人设 | 陪伴口吻：短句、口语、被打断就停、需要权限时提示去电脑上处理。2026-12-25 在 `LULU_SYSTEM_INSTRUCTIONS`（`gateway/src/qwen/client.ts`）里加了三句性格说明：桌上的卡通小伙伴 Soma，温和、友善、有点好奇，不夸张表演，不用客服腔；平时称呼对方用「你」，记忆里有对方希望的称呼时用那个；按对方情绪调整语气。名字仍写作 Soma，原有工具调用规则不变。要重启网关后才生效，本次没有重启 |
 | 结束 | 结束口令、屏幕「结束聊天」、MODE/PLAY 长按、安静 10 分钟（有在途回复或待办时多等一个窗口） |
 | 权限 | 语音永不批准；板上屏幕和按键也不提供批准入口 |
 | 提示音 | 开始为上升音（C5→G5），结束为下降音（G5→C5） |
 
 注：结束口令只是语音交互里的词，和屏幕文案无关；屏幕文案使用陪伴口吻。
 
+表情提示（2026-12-25，已构建，未重启）：用户转写完成、以及一段回答结束时，网关用规则（`gateway/src/protocol/mood.ts`，不额外调用模型）判断这句话的语气：困、累、晚安等 → `sleepy`；开心、哈哈、谢谢等 → `happy`；疑问 → `curious`；语气平常则不发。有结果时向板子发送 `ui.mood`，附带网关本地小时。配对成功后以及每 10 分钟，网关也会只带 `hour` 发一次 `ui.mood`，供板上判断夜里。
+
 ## 11. 摄像头
 
-见 [板上固件与音频.md](../01-device/板上固件与音频.md) 第 11 节。
+板上摄像头已经接入：用户要求时可以拍一张给视觉模型看，在场提醒也会短暂拍照确认书桌前是否有人（默认关闭）。早期推荐默认 D12「不用摄像头」已被取代。板上说明见 [板上固件与音频.md](../01-device/板上固件与音频.md) 第 11 节。
 
 ## 12. 分阶段里程碑
 
@@ -227,7 +231,7 @@ claude -p "<任务描述>" --output-format stream-json --verbose --resume <sessi
 | --- | --- | --- |
 | 0. 硬件与环境 | 准备数据线（扬声器到货前可先验证采集和屏幕）；安装 ESP-IDF ≥ 6.1；烧录出厂示例 | 屏幕显示、触摸、录音、四个按键、RGB 灯、SD 卡都正常；记录 ESP-IDF 版本 |
 | 1. 音频通路摸底 | 用 BSP 或 esp_board_manager 录音，导出各通道数据 | 确认 TDM 通道布局和参考通道；确认可用采样率；24 kHz 来源音频重采样到 48 kHz 的音质 |
-| 2. 局域网音频与网关 | 独立 somaX 网关连接板子 WebSocket 和 Qwen；上行 16 kHz、下行 24 kHz PCM；家庭 Wi-Fi 配置（先不做 AEC） | 能用板上麦克风完成一次语音交互（扬声器到货后验证播放）；测局域网一跳延迟和端到端延迟 |
+| 2. 局域网音频与网关 | 独立 Soma 网关连接板子 WebSocket 和 Qwen；上行 16 kHz、下行 24 kHz PCM；家庭 Wi-Fi 配置（先不做 AEC） | 能用板上麦克风完成一次语音交互（扬声器到货后验证播放）；测局域网一跳延迟和端到端延迟 |
 | 3. 基础显示 | LVGL 界面框架、中文字库、待机 / 准备中 / 在听 / 回答 / 结束页；网关下发 `ui.state`；移植实时角色 | 状态切换正确；中文显示无缺字；帧率和撕裂情况；角色动作帧率；触摸可用 |
 | 4. AEC 与插话 | 接入 esp-sr AFE（`MMR`，`AFE_TYPE_FD`）；本地 VAD 开口立即停播；实现 `audio.flush` | 播报时不被自己的声音打断；插话后停止播放的延迟；不同音量下的效果 |
 | 5. somaxWorker 与任务 | 初始化 `somaxWorker` 目录、`CLAUDE.md` 和 `.claude/settings.json` 白名单；网关无头调用、`stream-json` 解析、`--resume` 续接；任务卡与结果播报 | 派活后语音不阻塞；进度在「在忙」任务卡上更新；结果口语化播报；白名单外操作被拒绝并提示去电脑处理；取消和超时有效 |
@@ -238,7 +242,7 @@ claude -p "<任务描述>" --output-format stream-json --verbose --resume <sessi
 ## 13. 主机端相关事项状态
 
 1. Qwen 连接放在哪里：**已定方案 B**（D1）。
-2. 网关形态：**已定完全独立的 `somaX/gateway/` + 新建 `somaxWorker`**（D2）。
+2. 网关形态：**已定完全独立的 `gateway/` + 新建 `somaxWorker`**（D2）。
 3. 从板上发起时接到哪个 worker 会话：推荐默认接到 `somaxWorker` 的持久化会话，暂不做屏幕选会话（D18）。
 4. 四个物理按键的映射：**已定按第 7 节表格**（D5）。
 5. 要不要唤醒词开始：推荐默认不用（D8）。

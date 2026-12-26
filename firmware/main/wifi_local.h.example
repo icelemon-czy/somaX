@@ -5,5 +5,5 @@
  *
  *   cp main/wifi_local.h.example main/wifi_local.h
  */
-#define SOMAX_WIFI_LOCAL_SSID     "YourHomeWiFi"
-#define SOMAX_WIFI_LOCAL_PASSWORD "YourPassword"
+#define LULU_WIFI_LOCAL_SSID     "YourHomeWiFi"
+#define LULU_WIFI_LOCAL_PASSWORD "YourPassword"

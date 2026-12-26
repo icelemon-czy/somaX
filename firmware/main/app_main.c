@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "esp_chip_info.h"
 #include "esp_flash.h"
@@ -16,16 +17,17 @@
 #include "bringup_input.h"
 #include "bringup_ui.h"
 
-#if !CONFIG_SOMAX_BRINGUP_ONLY
-#include "somax_config.h"
-#include "somax_net.h"
-#include "somax_ws.h"
-#include "somax_audio.h"
-#include "somax_ui.h"
-#include "somax_proto.h"
+#if !CONFIG_LULU_BRINGUP_ONLY
+#include "lulu_config.h"
+#include "lulu_net.h"
+#include "lulu_ws.h"
+#include "lulu_audio.h"
+#include "lulu_ui.h"
+#include "lulu_proto.h"
+#include "lulu_csi.h"
 #endif
 
-static const char *TAG = "somax";
+static const char *TAG = "lulu";
 
 static bringup_state_t s_state;
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -137,35 +139,65 @@ static void log_system_info(void)
              esp_get_idf_version(), (unsigned long)esp_get_free_heap_size());
 }
 
-#if !CONFIG_SOMAX_BRINGUP_ONLY
-static void on_net(const somax_net_info_t *info, void *ctx)
+#if !CONFIG_LULU_BRINGUP_ONLY
+static void on_net(const lulu_net_info_t *info, void *ctx)
 {
     (void)ctx;
-    somax_ui_on_net(info);
+    lulu_ui_on_net(info);
 }
 
-static void on_ws_state(const somax_ws_info_t *info, void *ctx)
+static void on_ws_state(const lulu_ws_info_t *info, void *ctx)
 {
     (void)ctx;
-    somax_ui_on_ws(info);
+    lulu_ui_on_ws(info);
 }
 
-static void on_ws_msg(const somax_msg_t *msg, void *ctx)
+static void on_ws_msg(const lulu_msg_t *msg, void *ctx)
 {
     (void)ctx;
-    somax_ui_on_msg(msg);
+    lulu_ui_on_msg(msg);
 }
 
 static void on_ws_bin(const uint8_t *data, size_t len, void *ctx)
 {
     (void)ctx;
-    somax_audio_on_downlink(data, len);
+    lulu_audio_on_downlink(data, len);
+}
+
+/* Wi-Fi CSI telemetry: compact csi.status every ~2 s, or ~0.5 s after a state
+ * change, only while the gateway link is ready. Low priority, never touches audio. */
+static void csi_report_task(void *arg)
+{
+    (void)arg;
+    lulu_csi_state_t last_state = (lulu_csi_state_t)-1;
+    int since_send_ms = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        since_send_ms += 500;
+        if (!lulu_ws_is_ready()) {
+            since_send_ms = 2000; /* send promptly once the link is ready again */
+            continue;
+        }
+        lulu_csi_snapshot_t s;
+        lulu_csi_get(&s);
+        bool changed = s.state != last_state;
+        if (!changed && since_send_ms < 2000) continue;
+        char *json = lulu_json_csi_status("study", s.active, s.rssi, s.pkt_rate,
+                                          s.motion_score, lulu_csi_state_str(s.state));
+        if (json) {
+            if (lulu_ws_send_text(json) == ESP_OK) {
+                last_state = s.state;
+                since_send_ms = 0;
+            }
+            free(json);
+        }
+    }
 }
 
 static void on_button(int btn_id, bool long_press, void *ctx)
 {
     (void)ctx;
-    somax_ui_on_button(btn_id, long_press);
+    lulu_ui_on_button(btn_id, long_press);
 }
 #endif
 
@@ -174,29 +206,37 @@ void app_main(void)
     bringup_state_init();
     log_system_info();
 
-#if CONFIG_SOMAX_BRINGUP_ONLY
-    ESP_LOGW(TAG, "CONFIG_SOMAX_BRINGUP_ONLY=y — Stage 0 dashboard mode");
+#if CONFIG_LULU_BRINGUP_ONLY
+    ESP_LOGW(TAG, "CONFIG_LULU_BRINGUP_ONLY=y — Stage 0 dashboard mode");
     bringup_ui_start();
     bringup_input_start();
     bringup_audio_start();
     ESP_LOGI(TAG, "Stage 0 bring-up complete");
 #else
     ESP_LOGI(TAG, "Stage 3 boot: companion UI + Wi-Fi + WebSocket + mic uplink");
-    ESP_ERROR_CHECK(somax_config_init());
+    ESP_ERROR_CHECK(lulu_config_init());
 
     /* Display + companion UI first so pairing/status is visible while networking */
-    ESP_ERROR_CHECK(somax_ui_start());
+    ESP_ERROR_CHECK(lulu_ui_start());
 
     /* Buttons/ADC continue to update bringup_state for diag page; also drive UI actions */
     bringup_input_set_ui_cb(on_button, NULL);
     bringup_input_start();
 
     /* Dual-mic capture with uplink (PA stays muted) */
-    ESP_ERROR_CHECK(somax_audio_start());
+    ESP_ERROR_CHECK(lulu_audio_start());
 
     /* Wi-Fi + mDNS + WebSocket */
-    ESP_ERROR_CHECK(somax_net_start(on_net, NULL));
-    ESP_ERROR_CHECK(somax_ws_start(on_ws_msg, on_ws_bin, on_ws_state, NULL));
+    ESP_ERROR_CHECK(lulu_net_start(on_net, NULL));
+    ESP_ERROR_CHECK(lulu_ws_start(on_ws_msg, on_ws_bin, on_ws_state, NULL));
+
+    /* Wi-Fi CSI presence/motion sensing for the 空间地图 page (non-fatal if unavailable) */
+    esp_err_t csi_err = lulu_csi_start();
+    if (csi_err == ESP_OK) {
+        xTaskCreate(csi_report_task, "lulu_csi_tx", 4096, NULL, 2, NULL);
+    } else {
+        ESP_LOGW(TAG, "CSI sensing not started: %s", esp_err_to_name(csi_err));
+    }
 
     ESP_LOGI(TAG, "Stage 3 initialization complete");
 #endif

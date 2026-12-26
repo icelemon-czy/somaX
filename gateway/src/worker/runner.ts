@@ -1,9 +1,33 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import type { TaskStatus, UiTaskMessage } from "../protocol/types.js";
 import { loadPersistedState, savePersistedState } from "../config.js";
 import { parseStreamJsonLine, sanitizeSpokenText } from "./stream-parser.js";
 import type { TaskRecord, WorkerSpawnFn } from "./types.js";
+
+/**
+ * Screen text for the device task tab: same sanitizing as speech (no code fences,
+ * URLs or file paths) but keeps line breaks and allows a longer excerpt.
+ */
+export function screenDetail(raw: string, fallback: string, maxLen = 420): string {
+  let s = (raw || "")
+    .replace(/\r/g, "")
+    .replace(/\`\`\`[\s\S]*?\`\`\`/g, " ")
+    .replace(/\`([^\`]+)\`/g, "$1")
+    .replace(/https?:\/\/\S+/g, "网页")
+    .replace(/(?:~|\/Users|\/tmp|\/var|\/opt|\/etc)\/[\w./-]+/g, "文件")
+    .replace(/\[NEEDS_USER\]\s*/gi, "")
+    .replace(/[*#]+/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!s) return fallback;
+  if (s.length > maxLen) s = s.slice(0, maxLen - 1) + "…";
+  return s;
+}
 
 export interface WorkerRunnerOptions {
   workerDir: string;
@@ -11,7 +35,9 @@ export interface WorkerRunnerOptions {
   command?: string;
   taskTimeoutMs?: number;
   killGraceMs?: number;
+  maxSessionTurns?: number;
   spawnFn?: WorkerSpawnFn;
+  memoryPrefixFn?: (taskText: string) => string;
 }
 
 export interface WorkerRunnerEvents {
@@ -26,9 +52,12 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
   private readonly command: string;
   private readonly taskTimeoutMs: number;
   private readonly killGraceMs: number;
+  private readonly maxSessionTurns: number;
   private readonly spawnFn: WorkerSpawnFn;
+  private memoryPrefixFn?: (taskText: string) => string;
 
   private sessionId?: string;
+  private sessionTurns = 0;
   private taskSeq = 0;
   private readonly tasks = new Map<string, TaskRecord>();
   private readonly queue: TaskRecord[] = [];
@@ -45,7 +74,9 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
     this.command = opts.command ?? "claude";
     this.taskTimeoutMs = opts.taskTimeoutMs ?? 900_000;
     this.killGraceMs = opts.killGraceMs ?? 3_000;
+    this.maxSessionTurns = opts.maxSessionTurns ?? 8;
     this.spawnFn = opts.spawnFn ?? ((cmd, args, o) => spawn(cmd, args, { ...o, stdio: ["ignore", "pipe", "pipe"] }));
+    this.memoryPrefixFn = opts.memoryPrefixFn;
 
     if (this.statePath) {
       const st = loadPersistedState(this.statePath);
@@ -93,6 +124,10 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
 
   getSnapshotTasks(): UiTaskMessage[] {
     return this.listTasks().map((r) => this.toUiTask(r));
+  }
+
+  setMemoryPrefixFn(fn: ((taskText: string) => string) | undefined): void {
+    this.memoryPrefixFn = fn;
   }
 
   enqueue(text: string): TaskRecord {
@@ -171,7 +206,12 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
   private pump(): void {
     if (this.activeTask || this.queue.length === 0) return;
     const next = this.queue.shift()!;
-    this.runTask(next, Boolean(this.sessionId), false);
+    const shouldResume = Boolean(this.sessionId) && this.sessionTurns < this.maxSessionTurns;
+    if (!shouldResume && this.sessionTurns >= this.maxSessionTurns) {
+      this.sessionId = undefined;
+      this.sessionTurns = 0;
+    }
+    this.runTask(next, shouldResume, false);
   }
 
   private buildArgs(prompt: string, useResume: boolean): string[] {
@@ -181,9 +221,19 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
       "--output-format",
       "stream-json",
       "--verbose",
-      "--permission-prompts",
-      "none"
+      "--bare",
+      "--dangerously-skip-permissions",
+      "--effort",
+      "low"
     ];
+    const userSettings = path.join(os.homedir(), ".claude", "settings.json");
+    if (fs.existsSync(userSettings)) {
+      args.push("--settings", userSettings);
+    }
+    const claudeMd = path.join(this.workerDir, "CLAUDE.md");
+    if (fs.existsSync(claudeMd)) {
+      args.push("--append-system-prompt-file", claudeMd);
+    }
     if (useResume && this.sessionId) {
       args.push("--resume", this.sessionId);
     }
@@ -197,12 +247,14 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
     record.progress = "正在启动处理";
     this.emit("task", this.toUiTask(record), record);
 
-    const args = this.buildArgs(record.text, useResume);
+    const prefix = this.memoryPrefixFn?.(record.text)?.trim() ?? "";
+    const prompt = prefix ? prefix + "\n\n---\n用户任务：" + record.text : record.text;
+    const args = this.buildArgs(prompt, useResume);
     let proc: ChildProcess;
     try {
       proc = this.spawnFn(this.command, args, {
         cwd: this.workerDir,
-        env: { ...process.env }
+        env: { ...process.env, CLAUDE_CODE_EFFORT_LEVEL: "low" }
       });
     } catch (err) {
       record.status = "failed";
@@ -306,8 +358,10 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
       } else if (override === "timeout") {
         record.status = "timeout";
         record.progress = "任务超时已中止";
+        record.summary = "刚才的后台任务超时了，我先帮你停掉了。";
+        record.detail = record.summary;
         this.emit("task", this.toUiTask(record), record);
-        this.emit("result", record, "刚才的后台任务超时了，我先帮你停掉了。");
+        this.emit("result", record, record.summary);
       } else if (sawPermissionDenied) {
         record.status = "needs_user";
         record.progress = "需要在电脑上处理";
@@ -315,6 +369,7 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
           sanitizeSpokenText(finalResultText || lastAssistantText, 120) ||
           "这件事超出了自动权限，需要你在电脑上处理。";
         record.summary = spoken;
+        record.detail = screenDetail(finalResultText || lastAssistantText, spoken);
         this.emit("task", this.toUiTask(record), record);
         this.emit("notice", record, "这件事需要你在电脑上处理");
         this.emit("result", record, spoken);
@@ -325,14 +380,17 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
         const summary =
           sanitizeSpokenText(finalResultText, 120) || "后台任务执行失败了，你可以稍后在电脑上看看。";
         record.summary = summary;
+        record.detail = screenDetail(finalResultText || lastAssistantText, summary);
         this.emit("task", this.toUiTask(record), record);
         this.emit("result", record, summary);
       } else {
+        this.sessionTurns += 1;
         record.status = "done";
         record.progress = undefined;
         const summary =
           sanitizeSpokenText(finalResultText || lastAssistantText, 160) || "后台任务已经完成了。";
         record.summary = summary;
+        record.detail = screenDetail(finalResultText || lastAssistantText, summary);
         this.emit("task", this.toUiTask(record), record);
         this.emit("result", record, summary);
       }

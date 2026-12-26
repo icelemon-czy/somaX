@@ -16,13 +16,29 @@ export class MockQwenRealtimeClient
   private activeResponseId: string | null = null;
   private cancelledResponses = new Set<string>();
   private timers = new Set<NodeJS.Timeout>();
+  private getExtraInstructions: (() => string) | null = null;
+  private lastInstructions = "";
 
   isConnected(): boolean {
     return this.connected;
   }
+  setExtraInstructionsGetter(fn: () => string): void {
+    this.getExtraInstructions = fn;
+  }
+
+  refreshSessionInstructions(): void {
+    const extra = (this.getExtraInstructions?.() ?? "").trim();
+    this.lastInstructions = extra ? "MOCK_BASE\n\n" + extra : "MOCK_BASE";
+  }
+
+  getLastInstructions(): string {
+    return this.lastInstructions;
+  }
+
 
   async connect(): Promise<void> {
     this.connected = true;
+    this.refreshSessionInstructions();
     this.emit("connected");
   }
 
@@ -52,7 +68,7 @@ export class MockQwenRealtimeClient
       this.speaking = false;
       this.uplinkBytes = 0;
       this.emit("speechStopped");
-      this.handleUtterance("你好小伴，今天过得怎么样");
+      this.handleUtterance("你好Soma，今天过得怎么样");
     }
   }
 
@@ -75,7 +91,7 @@ export class MockQwenRealtimeClient
     }
   }
 
-  sendToolOutput(callId: string, output: Record<string, unknown>): void {
+  sendToolOutput(callId: string, output: Record<string, unknown>, _opts?: { createResponse?: boolean }): void {
     if (!this.connected) return;
     const msg =
       typeof output.spoken === "string"

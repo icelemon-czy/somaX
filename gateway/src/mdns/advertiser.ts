@@ -10,7 +10,7 @@ export interface MdnsAdvertiserOptions {
 }
 
 /**
- * Publishes _somax._tcp on macOS using the native /usr/bin/dns-sd tool.
+ * Publishes _lulu._tcp on macOS using the native /usr/bin/dns-sd tool.
  * Safe no-op when disabled or on non-macOS environments.
  */
 export class MdnsAdvertiser {
@@ -20,13 +20,13 @@ export class MdnsAdvertiser {
   constructor(opts: MdnsAdvertiserOptions) {
     this.opts = {
       enabled: opts.enabled,
-      serviceName: opts.serviceName ?? "somaX Gateway",
-      serviceType: opts.serviceType ?? "_somax._tcp",
+      serviceName: opts.serviceName ?? "Soma Gateway",
+      serviceType: opts.serviceType ?? "_lulu._tcp",
       domain: opts.domain ?? "local",
       port: opts.port,
       txt: opts.txt ?? {
         ver: "1",
-        proto: "somax-ws-v1",
+        proto: "lulu-ws-v1",
         path: "/ws",
         pairing: "1"
       }
@@ -70,6 +70,11 @@ export class MdnsAdvertiser {
       }
       this.proc = null;
     }
+  }
+
+  restart(): boolean {
+    this.stop();
+    return this.start();
   }
 
   isRunning(): boolean {

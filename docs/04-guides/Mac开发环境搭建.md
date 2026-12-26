@@ -1,7 +1,7 @@
 # Mac 开发环境搭建：ESP-IDF 安装与烧录 / 监视速查
 
 > **本文定位**：Mac 开发环境安装与烧录 / 监视速查，**以 ESP-IDF ≥ 6.1 正式路线为主**，附 Arduino 参考。
-> **分工**：硬件接线、串口识别与首次上板验证见 [Mac连接Korvo说明.md](Mac连接Korvo说明.md)；接线、串口名、下载模式以那一份为准。somaX 正式开发路线为 **ESP-IDF ≥ 6.1**，Arduino 仅作快速验证串口和 GPIO37 RGB LED 的可选入门路径（示例见 [Mac连接Korvo说明.md](Mac连接Korvo说明.md) 第 2～3 章）。
+> **分工**：硬件接线、串口识别与首次上板验证见 [Mac连接Korvo说明.md](Mac连接Korvo说明.md)；接线、串口名、下载模式以那一份为准。Soma 正式开发路线为 **ESP-IDF ≥ 6.1**，Arduino 仅作快速验证串口和 GPIO37 RGB LED 的可选入门路径（示例见 [Mac连接Korvo说明.md](Mac连接Korvo说明.md) 第 2～3 章）。
 
 适用硬件：ESP32-S31-Korvo-1 V1.1（板载 ESP32-S31-WROOM-3：16 MB Flash + 16 MB PSRAM），配套 4.3 英寸 LCD 子板 ESP32-S3-LCD-EV-Board-SUB3。  
 适用电脑：MacBook Pro（Apple Silicon，arm64，macOS 26.6.2），用户目录 `/Users/zhiyongchen`。  

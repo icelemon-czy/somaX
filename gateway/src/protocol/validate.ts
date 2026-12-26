@@ -87,6 +87,36 @@ export function validateDeviceMessage(raw: unknown): ValidationResult {
       }
       return { ok: true, message: raw as unknown as DeviceToGatewayMessage };
     }
+    case "camera.state": {
+      if (typeof raw.enabled !== "boolean") {
+        return { ok: false, error: "camera.state.enabled must be a boolean" };
+      }
+      return { ok: true, message: raw as unknown as DeviceToGatewayMessage };
+    }
+    case "ui.dnd": {
+      if (typeof raw.enabled !== "boolean") {
+        return { ok: false, error: "ui.dnd.enabled must be a boolean" };
+      }
+      return { ok: true, message: raw as unknown as DeviceToGatewayMessage };
+    }
+    case "csi.status": {
+      const states = ["calibrating", "empty", "still", "moving"];
+      if (typeof raw.roomId !== "string" || !raw.roomId || raw.roomId.length > 48) {
+        return { ok: false, error: "csi.status.roomId must be a non-empty string" };
+      }
+      for (const k of ["rssi", "pktRate", "motionScore"] as const) {
+        if (typeof raw[k] !== "number" || !Number.isFinite(raw[k] as number)) {
+          return { ok: false, error: `csi.status.${k} must be a finite number` };
+        }
+      }
+      if (typeof raw.state !== "string" || !states.includes(raw.state)) {
+        return { ok: false, error: "csi.status.state must be calibrating|empty|still|moving" };
+      }
+      if (raw.active !== undefined && typeof raw.active !== "boolean") {
+        return { ok: false, error: "csi.status.active must be a boolean" };
+      }
+      return { ok: true, message: raw as unknown as DeviceToGatewayMessage };
+    }
     default:
       return { ok: false, error: `Unsupported device message type: ${type}` };
   }

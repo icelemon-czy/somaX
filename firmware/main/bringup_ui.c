@@ -170,7 +170,7 @@ esp_err_t bringup_ui_start(void)
 
     // Top Header Bar
     lv_obj_t *title = lv_label_create(scr);
-    lv_label_set_text(title, "somaX  Stage 0 Hardware Bring-Up");
+    lv_label_set_text(title, "Soma  Stage 0 Hardware Bring-Up");
     lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0xF0F6FC), 0);
     lv_obj_set_pos(title, 20, 12);

@@ -30,5 +30,5 @@ fi
 export SOMAX_QWEN_MODE="${SOMAX_QWEN_MODE:-$MODE}"
 export SOMAX_AUTO_PAIR="${SOMAX_AUTO_PAIR:-$AUTO_PAIR}"
 
-echo "[somax] Starting Mac Gateway (mode=$SOMAX_QWEN_MODE, autoPair=$SOMAX_AUTO_PAIR)"
+echo "[soma] Starting Mac Gateway (mode=$SOMAX_QWEN_MODE, autoPair=$SOMAX_AUTO_PAIR)"
 exec node dist/index.js

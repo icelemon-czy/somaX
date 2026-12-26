@@ -24,6 +24,42 @@ export interface GatewayConfig {
   mdnsEnabled: boolean;
   caffeinateEnabled: boolean;
   warnings: string[];
+  memoryEnabled: boolean;
+  memoryDir: string;
+  memoryLlmProvider: "auto" | "bailian" | "ollama" | "mock";
+  memoryLlmUrl: string;
+  memoryLlmModel: string;
+  memoryOllamaUrl: string;
+  memoryOllamaModel: string;
+  memoryExtractSilenceMs: number;
+  memoryConsolidateHour: number;
+  memoryConsolidateMinute: number;
+  proactiveEnabled: boolean;
+  proactiveIntervalMs: number;
+  proactiveCooldownMs: number;
+  proactiveQuietStartHour: number;
+  proactiveQuietEndHour: number;
+  proactiveSpeak: boolean;
+  /** Silent on-screen companionship (bubble/state). Default on. */
+  visualCompanionEnabled: boolean;
+  visualIntervalMs: number;
+  /** Allow brief camera presence looks for spoken reminders. Default off. */
+  proactivePresenceEnabled: boolean;
+  /** Heartbeat (心跳): periodic mostly-quiet inner-life loop, visual only. Default on. */
+  heartbeatEnabled: boolean;
+  heartbeatIntervalMs: number;
+  heartbeatCooldownMs: number;
+  heartbeatQuietStartHour: number;
+  heartbeatQuietEndHour: number;
+  /** Read-only presence sensing for the heartbeat (master switch). Default on. */
+  heartbeatSenseEnabled: boolean;
+  heartbeatSenseGit: boolean;
+  heartbeatSenseActivity: boolean;
+  heartbeatSenseCamera: boolean;
+  heartbeatSenseScreen: boolean;
+  heartbeatSenseScreenshot: boolean;
+  /** Comma-separated whitelist roots for git sensing. */
+  heartbeatGitRoots: string;
 }
 
 export interface PersistedState {
@@ -82,6 +118,12 @@ function parseBool(v: string | undefined, fallback: boolean): boolean {
   return ["1", "true", "yes", "on"].includes(v.toLowerCase());
 }
 
+function parseMemoryProvider(v: string): "auto" | "bailian" | "ollama" | "mock" {
+  const x = (v || "auto").toLowerCase();
+  if (x === "bailian" || x === "ollama" || x === "mock" || x === "auto") return x;
+  return "auto";
+}
+
 function parseIntOr(v: string | undefined, fallback: number): number {
   if (v === undefined || v === "") return fallback;
   const n = Number.parseInt(v, 10);
@@ -115,17 +157,24 @@ export function loadConfig(opts?: {
   }
 
   const get = (key: string, fallback = ""): string => {
-    const fromProc = envInput[key];
-    if (fromProc !== undefined && fromProc !== "") return fromProc;
-    const fromFile = fileEnv[key];
-    if (fromFile !== undefined && fromFile !== "") return fromFile;
+    // Prefer LULU_* when a SOMAX_* key is requested (rename-friendly); keep SOMAX_* as fallback
+    // so ~/.config/somax/.env continues to work without changes.
+    const aliases: string[] = [];
+    if (key.startsWith("SOMAX_")) aliases.push("LULU_" + key.slice(6));
+    if (key.startsWith("LULU_")) aliases.push("SOMAX_" + key.slice(5));
+    for (const k of [key, ...aliases]) {
+      const fromProc = envInput[k];
+      if (fromProc !== undefined && fromProc !== "") return fromProc;
+      const fromFile = fileEnv[k];
+      if (fromFile !== undefined && fromFile !== "") return fromFile;
+    }
     return fallback;
   };
 
   const state = loadPersistedState(statePath);
   let pairingToken = get("SOMAX_PAIRING_TOKEN", state.pairingToken ?? "");
   if (!pairingToken) {
-    pairingToken = "somax_" + crypto.randomBytes(16).toString("hex");
+    pairingToken = "lulu_" + crypto.randomBytes(16).toString("hex");
     try {
       savePersistedState(statePath, { ...state, pairingToken });
     } catch {
@@ -159,6 +208,40 @@ export function loadConfig(opts?: {
     reconnectGraceMs: parseIntOr(get("SOMAX_RECONNECT_GRACE_MS", "30000"), 30_000),
     mdnsEnabled: parseBool(get("SOMAX_MDNS_ENABLED", "true"), true),
     caffeinateEnabled: parseBool(get("SOMAX_CAFFEINATE", "true"), true),
+    memoryEnabled: parseBool(get("SOMAX_MEMORY_ENABLED", "true"), true),
+    memoryDir: get("SOMAX_MEMORY_DIR", path.join(configDir, "memory")),
+    memoryLlmProvider: parseMemoryProvider(get("SOMAX_MEMORY_LLM_PROVIDER", "auto")),
+    memoryLlmUrl: get(
+      "SOMAX_MEMORY_LLM_URL",
+      "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions"
+    ),
+    memoryLlmModel: get("SOMAX_MEMORY_LLM_MODEL", "qwen3.7-plus"),
+    memoryOllamaUrl: get("SOMAX_MEMORY_OLLAMA_URL", "http://127.0.0.1:11434/api/chat"),
+    memoryOllamaModel: get("SOMAX_MEMORY_OLLAMA_MODEL", "qwen2.5:7b"),
+    memoryExtractSilenceMs: parseIntOr(get("SOMAX_MEMORY_EXTRACT_SILENCE_MS", "90000"), 90_000),
+    memoryConsolidateHour: parseIntOr(get("SOMAX_MEMORY_CONSOLIDATE_HOUR", "3"), 3),
+    memoryConsolidateMinute: parseIntOr(get("SOMAX_MEMORY_CONSOLIDATE_MINUTE", "30"), 30),
+    proactiveEnabled: parseBool(get("SOMAX_PROACTIVE_ENABLED", "false"), false),
+    proactiveIntervalMs: parseIntOr(get("SOMAX_PROACTIVE_INTERVAL_MS", "1800000"), 1_800_000),
+    proactiveCooldownMs: parseIntOr(get("SOMAX_PROACTIVE_COOLDOWN_MS", "7200000"), 7_200_000),
+    proactiveQuietStartHour: parseIntOr(get("SOMAX_PROACTIVE_QUIET_START", "23"), 23),
+    proactiveQuietEndHour: parseIntOr(get("SOMAX_PROACTIVE_QUIET_END", "8"), 8),
+    proactiveSpeak: parseBool(get("SOMAX_PROACTIVE_SPEAK", "true"), true),
+    visualCompanionEnabled: parseBool(get("SOMAX_VISUAL_COMPANION", "true"), true),
+    visualIntervalMs: parseIntOr(get("SOMAX_VISUAL_INTERVAL_MS", "3600000"), 3_600_000),
+    proactivePresenceEnabled: parseBool(get("SOMAX_PROACTIVE_PRESENCE", "false"), false),
+    heartbeatEnabled: parseBool(get("SOMAX_HEARTBEAT_ENABLED", "true"), true),
+    heartbeatIntervalMs: Math.max(60_000, parseIntOr(get("SOMAX_HEARTBEAT_INTERVAL_MS", "900000"), 900_000)),
+    heartbeatCooldownMs: parseIntOr(get("SOMAX_HEARTBEAT_COOLDOWN_MS", "1800000"), 1_800_000),
+    heartbeatQuietStartHour: Math.min(23, parseIntOr(get("SOMAX_HEARTBEAT_QUIET_START", "23"), 23)),
+    heartbeatQuietEndHour: Math.min(23, parseIntOr(get("SOMAX_HEARTBEAT_QUIET_END", "7"), 7)),
+    heartbeatSenseEnabled: parseBool(get("SOMAX_HEARTBEAT_SENSE", "true"), true),
+    heartbeatSenseGit: parseBool(get("SOMAX_HEARTBEAT_SENSE_GIT", "true"), true),
+    heartbeatSenseActivity: parseBool(get("SOMAX_HEARTBEAT_SENSE_ACTIVITY", "true"), true),
+    heartbeatSenseCamera: parseBool(get("SOMAX_HEARTBEAT_SENSE_CAMERA", "true"), true),
+    heartbeatSenseScreen: parseBool(get("SOMAX_HEARTBEAT_SENSE_SCREEN", "true"), true),
+    heartbeatSenseScreenshot: parseBool(get("SOMAX_HEARTBEAT_SENSE_SCREENSHOT", "true"), true),
+    heartbeatGitRoots: get("SOMAX_HEARTBEAT_GIT_ROOTS", "/Users/zhiyongchen/Projects"),
     warnings
   };
 }

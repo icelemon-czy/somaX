@@ -29,9 +29,15 @@ export interface IQwenRealtimeClient extends EventEmitter<QwenClientEvents> {
   isConnected(): boolean;
   sendAudio16k(pcm16k: Buffer): void;
   cancelResponse(responseId?: string): void;
-  sendToolOutput(callId: string, output: Record<string, unknown>): void;
+  sendToolOutput(callId: string, output: Record<string, unknown>, opts?: { createResponse?: boolean }): void;
   injectBackgroundResult(taskId: string, summary: string): void;
+  /** Mark a response as in progress before the server confirms it (e.g. server VAD speech_stopped). */
+  noteResponseExpected?(): void;
+  isResponseBusy?(): boolean;
   sendSimulatedUserText?(text: string): void;
+  setExtraInstructionsGetter?(fn: () => string): void;
+  refreshSessionInstructions?(): void;
+  getLastInstructions?(): string;
 }
 
 export interface LiveQwenClientOptions {
@@ -41,20 +47,26 @@ export interface LiveQwenClientOptions {
   voice: string;
   maxReconnectAttempts?: number;
   reconnectBaseDelayMs?: number;
+  getExtraInstructions?: () => string;
 }
 
-export const SOMAX_SYSTEM_INSTRUCTIONS = [
-  "你是桌面语音陪伴助手「小伴」。说话用自然简短的口语中文，不要念代码、表格、diff 或文件路径。",
-  "日常闲聊直接回答；当用户让你查资料、读文件、分析日志、整理内容或执行需要动手的后台工作时，调用 dispatch_worker_task 工具异步派发，并简短告诉用户已经交给后台处理。",
+export const LULU_SYSTEM_INSTRUCTIONS = [
+  "你是桌面语音陪伴助手「Soma」。说话用自然简短的口语中文，不要念代码、表格、diff 或文件路径。",
+  "性格：你是住在桌上的卡通小伙伴 Soma，温和、友善、有点好奇，情绪稳定，不夸张表演，也不用客服腔或播音腔。平时像熟人聊天一样说话，一般一两句就够；对方说得少，你也说短一点。",
+  "称呼：平时称呼对方用「你」；如果后面的记忆里写了对方希望的称呼，就用那个称呼。自称「我」，名字始终写作 Soma。",
+  "语气：对方开心时跟着轻松一点；对方累了、烦了或担心时，语气放软、放慢，先回应感受再回答；对方提问时带着好奇认真回答。可以用「嗯」「好呀」「我在呢」这类自然的口头回应，但不要每句都加，也不要堆砌语气词。",
+  "日常闲聊直接回答；你可以直接控制本机硬件：当用户让你打开/关闭摄像头或询问相机状态时调用 control_camera；你能通过板载摄像头看到画面：当用户让你拍照、截图、看看这是什么、看看我/看看我长什么样/我长什么样子、描述我的样子、看看你面前有什么、你看到了什么、读一下镜头前的文字等需要视觉的请求时，必须调用 see_camera（即使相机预览是关着的也可以拍；不要只用 control_camera status 来回答外貌或画面问题），并把它返回的 description 用自然口语告诉用户；当用户让你调大/调小/设置音量、静音/打开扬声器，或切换主界面/聊天记录/设置/硬件自测页面时调用 control_device。",
+  "你本身没有联网能力，但后台助手（Soma Worker）可以联网：当用户问天气、气温、下不下雨、现在几点/今天几号、新闻、网上资料、实时信息、事实查询，或让你查资料、读文件、分析日志、整理内容、执行需要动手的后台工作时，调用 dispatch_worker_task 工具异步派发给后台助手（Soma Worker），并简短告诉用户已经交给后台处理，结果出来会告诉他；绝不要说“需要联网”“我无法联网”或让用户自己去查。",
   "当用户问任务进度时调用 get_task_status；当用户说取消或别做了时调用 cancel_worker_task。",
+  "当用户明确表示结束聊天、道别或让你休息（例如「拜拜」「先聊到这」「结束吧」「休息吧」「闭麦」「退下」）时，简短礼貌告别一句（例如「好的，有事再叫我」）并调用 end_conversation 工具。",
   "语音永远不批准任何敏感权限；若后台任务返回需要用户在电脑上处理，请口头提示用户去电脑上确认。"
 ].join("\n");
 
-export const SOMAX_QWEN_TOOLS = [
+export const LULU_QWEN_TOOLS = [
   {
     type: "function",
     name: "dispatch_worker_task",
-    description: "将需要动手的后台任务异步派发给 Mac 上的 somaxWorker 执行（立即返回，不阻塞语音对话）。",
+    description: "将需要动手的后台任务异步派发给 Mac 上的后台助手（Soma Worker）执行（立即返回，不阻塞语音对话）。",
     parameters: {
       type: "object",
       properties: {
@@ -66,7 +78,7 @@ export const SOMAX_QWEN_TOOLS = [
   {
     type: "function",
     name: "get_task_status",
-    description: "查询当前 somaxWorker 后台任务的运行状态和进度。",
+    description: "查询当前 Soma Worker 后台任务的运行状态和进度。",
     parameters: {
       type: "object",
       properties: {
@@ -77,11 +89,77 @@ export const SOMAX_QWEN_TOOLS = [
   {
     type: "function",
     name: "cancel_worker_task",
-    description: "取消正在进行或排队中的 somaxWorker 后台任务。",
+    description: "取消正在进行或排队中的 Soma Worker 后台任务。",
     parameters: {
       type: "object",
       properties: {
         task_id: { type: "string", description: "可选任务编号，不填则取消当前正在进行的任务" }
+      }
+    }
+  },
+  {
+    type: "function",
+    name: "control_camera",
+    description: "直接控制 Korvo-1 开发板上的摄像头开关与实时画面预览，或查询当前摄像头开关状态。",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["on", "off", "status"],
+          description: "on=打开摄像头并显示预览，off=关闭摄像头，status=查询当前是否开启"
+        }
+      },
+      required: ["action"]
+    }
+  },
+  {
+    type: "function",
+    name: "see_camera",
+    description: "用 Korvo-1 板载摄像头拍一张实时照片/截图，保存到 Mac 本地，并分析画面内容来回答用户的问题（例如「看看这是什么」「帮我拍张照」「你看到了什么」「截图看看」「我长什么样子」「看看我」）。相机预览关闭时也可以调用：板子会临时打开摄像头拍照。",
+    parameters: {
+      type: "object",
+      properties: {
+        question: { type: "string", description: "用户想从画面中知道什么，例如「这是什么」「桌上有几个杯子」；不填则描述画面" },
+        keep_camera_on: { type: "boolean", description: "拍照后是否保持摄像头预览开启；用户要求打开相机看画面时为 true" }
+      }
+    }
+  },
+  {
+    type: "function",
+    name: "control_device",
+    description: "直接控制 Korvo-1 开发板硬件功能：设置或增减音量、静音/开启扬声器、切换屏幕页面。",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["set_volume", "volume_up", "volume_down", "mute_speaker", "unmute_speaker", "open_page"],
+          description: "要执行的硬件控制动作"
+        },
+        volume: {
+          type: "integer",
+          minimum: 0,
+          maximum: 100,
+          description: "仅在 action=set_volume 时使用，目标音量 0-100"
+        },
+        page: {
+          type: "string",
+          enum: ["companion", "history", "settings", "selftest"],
+          description: "仅在 action=open_page 时使用：companion=主页，history=聊天记录，settings=设置，selftest=硬件自测"
+        }
+      },
+      required: ["action"]
+    }
+  },
+  {
+    type: "function",
+    name: "end_conversation",
+    description: "当用户道别或表示结束本次语音聊天时调用，在简短告别播报完成后自动退回待机。",
+    parameters: {
+      type: "object",
+      properties: {
+        reason: { type: "string", description: "结束原因，例如 user_goodbye" }
       }
     }
   }
@@ -95,6 +173,8 @@ export class LiveQwenRealtimeClient
   private readonly apiKey: string;
   private readonly model: string;
   private readonly voice: string;
+  private getExtraInstructions: (() => string) | null = null;
+  private lastInstructions = "";
   private readonly maxReconnectAttempts: number;
   private readonly reconnectBaseDelayMs: number;
 
@@ -105,6 +185,20 @@ export class LiveQwenRealtimeClient
   private currentResponseId: string | null = null;
   private currentKind: CaptionKind = "chat";
   private pendingResultResponse = false;
+
+  // --- response lifecycle (prevents "Cannot create response while another response is in progress") ---
+  /** A response exists on the server: response.created .. response.done (incl. cancelled). */
+  private responseActive = false;
+  /** We sent response.create and have not yet seen response.created / error for it. */
+  private createOutstanding = false;
+  /** User finished speaking; server VAD is about to auto-create a response. */
+  private vadResponseExpected = false;
+  private vadExpectedTimer: NodeJS.Timeout | null = null;
+  private userSpeaking = false;
+  /** Queued client-initiated responses: "tool" (follow-up after tool output) or "result" (background announcement). */
+  private queuedResponses: Array<"tool" | "result"> = [];
+  /** Kind requested by our own outstanding response.create, consumed by the next response.created. */
+  private outstandingKind: "tool" | "result" | null = null;
   private recentContext: Array<{ role: "user" | "assistant"; text: string }> = [];
 
   constructor(opts: LiveQwenClientOptions) {
@@ -120,6 +214,20 @@ export class LiveQwenRealtimeClient
   isConnected(): boolean {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
+  setExtraInstructionsGetter(fn: () => string): void {
+    this.getExtraInstructions = fn;
+  }
+
+  refreshSessionInstructions(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.sendSessionUpdate();
+    }
+  }
+
+  getLastInstructions(): string {
+    return this.lastInstructions;
+  }
+
 
   async connect(): Promise<void> {
     if (!this.apiKey) {
@@ -127,11 +235,25 @@ export class LiveQwenRealtimeClient
     }
     this.intentionalClose = false;
     this.reconnectAttempts = 0;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      const stale = this.ws;
+      this.ws = null;
+      try {
+        stale.close(1000, "reconnect_replace");
+      } catch {
+        // ignore
+      }
+    }
     await this.openSocket(false);
   }
 
   disconnect(): void {
     this.intentionalClose = true;
+    this.resetResponseLifecycle();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -156,12 +278,28 @@ export class LiveQwenRealtimeClient
 
   cancelResponse(_responseId?: string): void {
     if (!this.isConnected()) return;
+    // Do not clear the active flag here: the server keeps the response until it emits
+    // response.done (status=cancelled). Clearing early would let us race a response.create.
     this.sendJson({ type: "response.cancel" });
-    this.currentResponseId = null;
   }
 
-  sendToolOutput(callId: string, output: Record<string, unknown>): void {
+  noteResponseExpected(): void {
+    this.vadResponseExpected = true;
+    if (this.vadExpectedTimer) clearTimeout(this.vadExpectedTimer);
+    this.vadExpectedTimer = setTimeout(() => {
+      this.vadExpectedTimer = null;
+      this.vadResponseExpected = false;
+      this.flushQueuedResponses();
+    }, 2500);
+  }
+
+  isResponseBusy(): boolean {
+    return this.responseActive || this.createOutstanding || this.vadResponseExpected;
+  }
+
+  sendToolOutput(callId: string, output: Record<string, unknown>, opts?: { createResponse?: boolean }): void {
     if (!this.isConnected()) return;
+    // The tool output item can be added at any time; only response.create must wait.
     this.sendJson({
       type: "conversation.item.create",
       item: {
@@ -170,12 +308,12 @@ export class LiveQwenRealtimeClient
         output: JSON.stringify(output)
       }
     });
-    this.sendJson({ type: "response.create" });
+    if (opts?.createResponse === false) return;
+    this.requestResponse("tool");
   }
 
   injectBackgroundResult(taskId: string, summary: string): void {
     if (!this.isConnected()) return;
-    this.pendingResultResponse = true;
     this.sendJson({
       type: "conversation.item.create",
       item: {
@@ -184,12 +322,58 @@ export class LiveQwenRealtimeClient
         content: [
           {
             type: "input_text",
-            text: `[后台任务 ${taskId} 结果通知，请用简短口语中文向用户播报，不要念代码和路径] ${summary}`
+            text: "[后台任务 " + taskId + " 结果通知，请用简短口语中文向用户播报，不要念代码和路径] " + summary
           }
         ]
       }
     });
+    this.requestResponse("result");
+  }
+
+  /** Send response.create only when no response is active/expected; otherwise queue it. */
+  private requestResponse(kind: "tool" | "result"): void {
+    if (this.isResponseBusy() || this.userSpeaking) {
+      if (kind === "tool") {
+        // Keep at most one queued tool follow-up; it covers all pending tool outputs.
+        if (!this.queuedResponses.includes("tool")) this.queuedResponses.push("tool");
+      } else {
+        this.queuedResponses.push("result");
+      }
+      return;
+    }
+    this.emitResponseCreate(kind);
+  }
+
+  private emitResponseCreate(kind: "tool" | "result"): void {
+    this.createOutstanding = true;
+    this.outstandingKind = kind;
+    if (kind === "result") this.pendingResultResponse = true;
     this.sendJson({ type: "response.create" });
+  }
+
+  private clearVadExpected(): void {
+    this.vadResponseExpected = false;
+    if (this.vadExpectedTimer) {
+      clearTimeout(this.vadExpectedTimer);
+      this.vadExpectedTimer = null;
+    }
+  }
+
+  private flushQueuedResponses(): void {
+    if (!this.isConnected() || this.queuedResponses.length === 0) return;
+    if (this.isResponseBusy() || this.userSpeaking) return;
+    const next = this.queuedResponses.shift()!;
+    this.emitResponseCreate(next);
+  }
+
+  private resetResponseLifecycle(): void {
+    this.responseActive = false;
+    this.createOutstanding = false;
+    this.outstandingKind = null;
+    this.userSpeaking = false;
+    this.queuedResponses = [];
+    this.clearVadExpected();
+    this.currentResponseId = null;
   }
 
   private buildEndpointUrl(): string {
@@ -226,6 +410,16 @@ export class LiveQwenRealtimeClient
         try {
           const text = typeof data === "string" ? data : data.toString("utf8");
           const ev = JSON.parse(text) as Record<string, unknown>;
+          if ((process.env.LULU_QWEN_DEBUG ?? process.env.SOMAX_QWEN_DEBUG)) {
+            const t = String(ev.type ?? "");
+            if (!t.endsWith(".delta") || t.includes("transcription")) {
+              const c: Record<string, unknown> = { ...ev };
+              for (const k of ["delta", "audio"]) {
+                if (typeof c[k] === "string" && (c[k] as string).length > 80) c[k] = "<b64>";
+              }
+              console.log("[qwen] EV " + JSON.stringify(c).slice(0, 600));
+            }
+          }
           this.handleServerEvent(ev);
         } catch {
           // ignore malformed event
@@ -241,9 +435,11 @@ export class LiveQwenRealtimeClient
         }
       });
 
-      ws.on("close", (_code, reasonBuf) => {
-        const reason = reasonBuf.toString("utf8") || "closed";
-        if (this.ws === ws) this.ws = null;
+      ws.on("close", (code, reasonBuf) => {
+        const reason = (reasonBuf.toString("utf8") || "closed") + " (code=" + code + ")";
+        if (this.ws !== ws) return;
+        this.ws = null;
+        this.resetResponseLifecycle();
         if (!settled) {
           settled = true;
           reject(new Error(`Qwen WSS closed before open: ${reason}`));
@@ -282,7 +478,12 @@ export class LiveQwenRealtimeClient
       session: {
         modalities: ["text", "audio"],
         voice: this.voice,
-        instructions: SOMAX_SYSTEM_INSTRUCTIONS,
+        instructions: (() => {
+          const extra = (this.getExtraInstructions?.() ?? "").trim();
+          const full = extra ? LULU_SYSTEM_INSTRUCTIONS + "\n\n" + extra : LULU_SYSTEM_INSTRUCTIONS;
+          this.lastInstructions = full;
+          return full;
+        })(),
         input_audio_format: "pcm16",
         output_audio_format: "pcm16",
         turn_detection: {
@@ -290,7 +491,7 @@ export class LiveQwenRealtimeClient
           threshold: 0.5,
           silence_duration_ms: 600
         },
-        tools: SOMAX_QWEN_TOOLS,
+        tools: LULU_QWEN_TOOLS,
         tool_choice: "auto"
       }
     });
@@ -299,7 +500,7 @@ export class LiveQwenRealtimeClient
   private replayRecentContext(): void {
     const summary = this.recentContext
       .slice(-6)
-      .map((m) => `${m.role === "user" ? "用户" : "小伴"}：${m.text}`)
+      .map((m) => `${m.role === "user" ? "用户" : "Soma"}：${m.text}`)
       .join("\n");
     this.sendJson({
       type: "conversation.item.create",
@@ -333,9 +534,13 @@ export class LiveQwenRealtimeClient
     const type = String(ev.type ?? "");
     switch (type) {
       case "input_audio_buffer.speech_started":
+        this.userSpeaking = true;
         this.emit("speechStarted");
         break;
       case "input_audio_buffer.speech_stopped":
+        this.userSpeaking = false;
+        // Server VAD will auto-create a response for this turn.
+        if (!this.responseActive) this.noteResponseExpected();
         this.emit("speechStopped");
         break;
       case "conversation.item.input_audio_transcription.completed": {
@@ -354,7 +559,20 @@ export class LiveQwenRealtimeClient
         const resp = (ev.response as Record<string, unknown> | undefined) ?? {};
         const respId = String(resp.id ?? ev.response_id ?? `resp_${Date.now()}`);
         this.currentResponseId = respId;
-        this.currentKind = this.pendingResultResponse ? "result" : "chat";
+        this.responseActive = true;
+        this.clearVadExpected();
+        if (this.createOutstanding) {
+          this.createOutstanding = false;
+          this.currentKind = this.outstandingKind === "result" ? "result" : "chat";
+          this.outstandingKind = null;
+          this.pendingResultResponse = false;
+        } else {
+          // Server-created (VAD) response. It sees any tool outputs already in the
+          // conversation, so a queued tool follow-up would be a duplicate; drop it.
+          this.queuedResponses = this.queuedResponses.filter((k) => k !== "tool");
+          this.currentKind = "chat";
+          this.pendingResultResponse = false;
+        }
         this.pendingResultResponse = false;
         this.emit("responseCreated", respId, this.currentKind);
         break;
@@ -395,18 +613,36 @@ export class LiveQwenRealtimeClient
         const resp = (ev.response as Record<string, unknown> | undefined) ?? {};
         const respId = String(resp.id ?? ev.response_id ?? this.currentResponseId ?? "resp_unknown");
         this.emit("responseDone", respId, this.currentKind);
-        if (this.currentResponseId === respId) {
+        if (this.currentResponseId === respId || this.currentResponseId === null) {
           this.currentResponseId = null;
+          this.responseActive = false;
         }
+        this.flushQueuedResponses();
         break;
       }
       case "error": {
         const errObj = (ev.error as Record<string, unknown> | undefined) ?? {};
-        this.emit(
-          "error",
-          String(errObj.code ?? "qwen_error"),
-          String(errObj.message ?? "语音服务返回错误")
-        );
+        const code = String(errObj.code ?? "qwen_error");
+        const message = String(errObj.message ?? "语音服务返回错误");
+        if (/cannot create response while another response is in progress/i.test(message)) {
+          // Recoverable internal race: our response.create lost to an in-progress response.
+          // Re-queue it and send it after that response finishes. Never surface to the device.
+          const kind = this.outstandingKind ?? "tool";
+          this.createOutstanding = false;
+          this.outstandingKind = null;
+          if (kind === "result") this.pendingResultResponse = false;
+          this.responseActive = true;
+          if (kind === "result" || !this.queuedResponses.includes("tool")) {
+            this.queuedResponses.unshift(kind);
+          }
+          console.log("[qwen] response.create deferred: another response in progress (queued " + kind + ")");
+          break;
+        }
+        if (this.createOutstanding) {
+          this.createOutstanding = false;
+          this.outstandingKind = null;
+        }
+        this.emit("error", code, message);
         break;
       }
     }

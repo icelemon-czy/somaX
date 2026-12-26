@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://somax.local/protocol/v1/audio-frame.json",
-  "title": "somaX Binary Audio Frame Specification v1",
+  "$id": "https://lulu.local/protocol/v1/audio-frame.json",
+  "title": "Soma Binary Audio Frame Specification v1",
   "version": 1,
   "endianness": "little",
   "magic": {
@@ -92,13 +92,13 @@
     }
   },
   "mdns": {
-    "serviceType": "_somax._tcp",
+    "serviceType": "_lulu._tcp",
     "domain": "local",
     "defaultPort": 8765,
     "wsPath": "/ws",
     "txt": {
       "ver": "1",
-      "proto": "somax-ws-v1",
+      "proto": "lulu-ws-v1",
       "path": "/ws",
       "pairing": "1"
     }

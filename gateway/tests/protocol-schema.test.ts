@@ -19,7 +19,7 @@ describe("protocol/ specification & validator", () => {
     assert.equal(spec.headerBytes, AUDIO_FRAME_HEADER_BYTES);
     assert.equal(spec.formats.uplink.bytesPerFrame, UPLINK_FRAME_BYTES);
     assert.equal(spec.formats.downlink.bytesPerFrame, DOWNLINK_FRAME_BYTES);
-    assert.equal(spec.mdns.serviceType, "_somax._tcp");
+    assert.equal(spec.mdns.serviceType, "_lulu._tcp");
   });
 
   it("parses messages.schema.json and validates all device examples in examples/messages.jsonl", () => {
@@ -66,6 +66,13 @@ describe("protocol/ specification & validator", () => {
     }
   });
 
+  it("includes device.control in protocol schema $defs", () => {
+    const schema = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../../protocol/schema/messages.schema.json"), "utf8"));
+    assert.ok(schema.$defs["device.control"], "Missing $defs[device.control]");
+    assert.ok(schema.$defs["device.control"].properties.action.enum.includes("camera_on"));
+    assert.ok(schema.$defs["device.control"].properties.action.enum.includes("camera_off"));
+  });
+
   it("rejects invalid device messages", () => {
     assert.equal(validateDeviceMessage(null).ok, false);
     assert.equal(validateDeviceMessage({ type: "hello", protocol_version: 2 }).ok, false);
@@ -74,3 +81,4 @@ describe("protocol/ specification & validator", () => {
     assert.equal(validateDeviceMessage({ type: "unknown_type" }).ok, false);
   });
 });
+

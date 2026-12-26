@@ -1,8 +1,8 @@
 {
-  "name": "somax-gateway",
+  "name": "lulu-gateway",
   "version": "0.1.0",
   "private": true,
-  "description": "Standalone Mac Gateway for somaX (ESP32-S31-Korvo-1 <-> Bailian Qwen Realtime <-> somaxWorker)",
+  "description": "Standalone Mac Gateway for Soma (ESP32-S31-Korvo-1 <-> Bailian Qwen Realtime <-> Worker)",
   "type": "module",
   "scripts": {
     "dev": "tsx src/index.ts",
@@ -10,7 +10,8 @@
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
-    "mock-device": "tsx scripts/mock-device.ts"
+    "mock-device": "tsx scripts/mock-device.ts",
+    "memory:consolidate": "tsx scripts/memory-consolidate.ts"
   },
   "dependencies": {
     "ws": "^8.18.0"

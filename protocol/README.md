@@ -1,4 +1,4 @@
-# somaX Device ↔ Gateway Protocol (`v1`)
+# Soma Device ↔ Gateway Protocol (`v1`)
 
 本目录定义 ESP32-S31-Korvo-1 设备端（`firmware/`）与独立 Mac 网关（`gateway/`）之间的通信协议规范，与 [`docs/03-protocol/板与网关通信协议.md`](../docs/03-protocol/板与网关通信协议.md) 保持完全一致。
 
@@ -8,8 +8,8 @@
   - 文本帧（Text Frame）：UTF-8 JSON 控制与界面事件。
   - 二进制帧（Binary Frame）：带 14 字节小端帧头的 PCM16 原始音频帧。
 - **局域网发现（mDNS，D7）**：
-  - 服务类型：`_somax._tcp`（域 `local.`）
-  - TXT 记录：`ver=1`, `proto=somax-ws-v1`, `path=/ws`, `pairing=1`
+  - 服务类型：`_lulu._tcp`（域 `local.`）
+  - TXT 记录：`ver=1`, `proto=lulu-ws-v1`, `path=/ws`, `pairing=1`
 
 ## 2. 二进制音频帧格式（14 字节小端帧头）
 
@@ -35,9 +35,12 @@
 
 完整结构与枚举定义见 [`schema/messages.schema.json`](schema/messages.schema.json)，二进制帧定义见 [`schema/audio-frame.json`](schema/audio-frame.json)，逐条示例见 [`examples/messages.jsonl`](examples/messages.jsonl)。
 
-- **板→网关**：`hello`, `pair.request`, `call.start`, `call.hangup`, `audio.mute`, `volume`, `barge_in`, `ping`, `pong`
-- **网关→板**：`hello_ack`, `pair.ack`, `audio.flush`, `cue`, `ui.state`, `ui.user_transcript`, `ui.assistant_caption`, `ui.task`, `ui.result`, `ui.stats`, `ui.error`, `ui.notice`, `ui.session`, `ping`, `pong`
+- **板→网关**：`hello`, `pair.request`, `call.start`, `call.hangup`, `audio.mute`, `volume`, `barge_in`, `ui.dnd`, `camera.state`, `ping`, `pong`
+- `camera.state` 由固件发送、网关校验，但没有写进 `schema/messages.schema.json`。
+- **网关→板**：`hello_ack`, `pair.ack`, `device.control`, `audio.flush`, `cue`, `ui.state`, `ui.user_transcript`, `ui.assistant_caption`, `ui.task`, `ui.result`, `ui.stats`, `ui.error`, `ui.notice`, `ui.session`, `ui.mood`, `ping`, `pong`
 
 ### `ui.task` 状态枚举
 
 `queued`（排队） | `running`（进行中） | `done`（已完成） | `failed`（失败） | `cancelled`（已取消） | `timeout`（超时） | `needs_user`（需在电脑处理）
+
+`ui.result` 仍带口语化 `summary`。可选字段 `detail` 是给设备「任务」页显示的较长结果文字；没有 `detail` 时页面退回显示 `summary`。设备重连后，网关在 `hello_ack` 之后会重发最近几条 `ui.task`，以及已有结果的 `ui.result`，用来恢复任务页。

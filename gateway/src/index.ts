@@ -11,7 +11,7 @@ async function main(): Promise<void> {
   if (config.qwenMode === "live" && !config.dashscopeApiKey) {
     console.warn(
       "[gateway] DASHSCOPE_API_KEY is not set in ~/.config/somax/.env or environment. " +
-        "Set DASHSCOPE_API_KEY for live Bailian Qwen Realtime, or run with SOMAX_QWEN_MODE=mock."
+        "Set DASHSCOPE_API_KEY for live Bailian Qwen Realtime, or run with LULU_QWEN_MODE=mock."
     );
   }
 

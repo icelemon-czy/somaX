@@ -181,7 +181,7 @@ static void adc_and_led_task(void *arg)
             last_logged_raw = raw;
         }
 
-        // Stage 0 cycles RGB; Stage 3 leaves LED ownership to somax_ui.
+        // Stage 0 cycles RGB; Stage 3 leaves LED ownership to lulu_ui.
         if (!s_ui_cb && s_leds[0] && (tick % 30) == 0) {
             led_indicator_set_rgb(s_leds[0], palette[color_idx].rgb);
             bringup_state_set_led(true, palette[color_idx].label);

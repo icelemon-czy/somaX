@@ -140,4 +140,39 @@ describe("WorkerRunner async lifecycle", () => {
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
+
+  it("passes --bare, --dangerously-skip-permissions, --effort low and rotates sessions", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "somax-worker-fast-"));
+    const capturedArgs: string[][] = [];
+    const baseSpawn = createFakeClaudeSpawn();
+    const runner = new WorkerRunner({
+      workerDir: tmpDir,
+      maxSessionTurns: 2,
+      spawnFn: (cmd, args, opts) => {
+        capturedArgs.push([...args]);
+        return baseSpawn(cmd, args, opts);
+      }
+    });
+
+    const t1 = runner.enqueue("任务1");
+    const t2 = runner.enqueue("任务2");
+    const t3 = runner.enqueue("任务3");
+    await waitForStatus(runner, t1.taskId, "done");
+    await waitForStatus(runner, t2.taskId, "done");
+    await waitForStatus(runner, t3.taskId, "done");
+
+    assert.equal(capturedArgs.length, 3);
+    for (const a of capturedArgs) {
+      assert.ok(a.includes("--bare"), "expected --bare in " + JSON.stringify(a));
+      assert.ok(a.includes("--dangerously-skip-permissions"), "expected --dangerously-skip-permissions");
+      const effIdx = a.indexOf("--effort");
+      assert.ok(effIdx >= 0 && a[effIdx + 1] === "low", "expected --effort low");
+      assert.ok(!a.includes("--allowedTools"), "should not restrict with --allowedTools");
+    }
+    assert.ok(!capturedArgs[0].includes("--resume"), "turn 1 should be fresh");
+    assert.ok(capturedArgs[1].includes("--resume"), "turn 2 should resume");
+    assert.ok(!capturedArgs[2].includes("--resume"), "turn 3 should rotate to fresh session");
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
 });

@@ -6,6 +6,8 @@ export interface TaskRecord {
   status: TaskStatus;
   progress?: string;
   summary?: string;
+  /** Longer screen-oriented result text for the device task tab (paths/code stripped). */
+  detail?: string;
   error?: string;
   startedAt: number;
   finishedAt?: number;

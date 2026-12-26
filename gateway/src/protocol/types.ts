@@ -19,6 +19,17 @@ export type TaskStatus =
 
 export type CaptionKind = "chat" | "result" | "farewell";
 export type CueName = "call_start" | "call_end" | "task_done" | "notice";
+export type DeviceControlAction =
+  | "camera_on"
+  | "camera_off"
+  | "capture_photo"
+  | "set_volume"
+  | "volume_up"
+  | "volume_down"
+  | "mute_speaker"
+  | "unmute_speaker"
+  | "open_page";
+export type DevicePageName = "companion" | "history" | "settings" | "selftest";
 
 export interface DeviceCapabilities {
   screen_width?: number;
@@ -80,6 +91,20 @@ export interface PongMessage {
   ts: number;
 }
 
+export interface CameraStateMessage {
+  type: "camera.state";
+  enabled: boolean;
+}
+
+/** On-screen do-not-disturb: animation only, no sound; suppresses visual + spoken companionship. */
+export interface UiDndMessage {
+  type: "ui.dnd";
+  enabled: boolean;
+}
+
+export type { CsiStatusMessage } from "../map/home-map.js";
+import type { CsiStatusMessage } from "../map/home-map.js";
+
 export type DeviceToGatewayMessage =
   | HelloMessage
   | PairRequestMessage
@@ -89,7 +114,10 @@ export type DeviceToGatewayMessage =
   | VolumeMessage
   | BargeInMessage
   | PingMessage
-  | PongMessage;
+  | PongMessage
+  | CameraStateMessage
+  | UiDndMessage
+  | CsiStatusMessage;
 
 // Gateway -> Device
 export interface UiStateMessage {
@@ -150,6 +178,15 @@ export interface CueMessage {
   name: CueName;
 }
 
+export interface DeviceControlMessage {
+  type: "device.control";
+  action: DeviceControlAction;
+  volume?: number;
+  page?: DevicePageName;
+  request_id?: string;
+  keep_camera_on?: boolean;
+}
+
 export interface UiUserTranscriptMessage {
   type: "ui.user_transcript";
   item_id: string;
@@ -168,7 +205,10 @@ export interface UiAssistantCaptionMessage {
 export interface UiResultMessage {
   type: "ui.result";
   task_id: string;
+  /** Short spoken summary (also what Soma says). */
   summary: string;
+  /** Optional longer result text for the device task tab. */
+  detail?: string;
 }
 
 export interface UiStatsMessage {
@@ -184,6 +224,7 @@ export interface UiErrorMessage {
   message: string;
 }
 
+/** code: proactive | visual | presence | followup | (other notices) */
 export interface UiNoticeMessage {
   type: "ui.notice";
   code?: string;
@@ -191,11 +232,23 @@ export interface UiNoticeMessage {
   message: string;
 }
 
+/**
+ * Expression hint (gateway -> board). mood comes from the tone of what was said;
+ * hour is the gateway's local hour (0-23) so the board, which has no clock, knows when it is late.
+ * At least one of mood / hour is present. Older firmware ignores unknown message types.
+ */
+export interface UiMoodMessage {
+  type: "ui.mood";
+  mood?: "happy" | "curious" | "sleepy";
+  hour?: number;
+}
+
 export type GatewayToDeviceMessage =
   | HelloAckMessage
   | PairAckMessage
   | AudioFlushMessage
   | CueMessage
+  | DeviceControlMessage
   | UiStateMessage
   | UiUserTranscriptMessage
   | UiAssistantCaptionMessage
@@ -205,6 +258,7 @@ export type GatewayToDeviceMessage =
   | UiErrorMessage
   | UiNoticeMessage
   | UiSessionMessage
+  | UiMoodMessage
   | PingMessage
   | PongMessage;
 

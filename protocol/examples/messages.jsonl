@@ -16,10 +16,14 @@
 {"type":"ui.task","task_id":"t#1","text":"看一下这个分支的测试为什么挂了","status":"running","progress":"正在查看测试日志","started_at":1766100000000,"pending":1,"task_count":1}
 {"type":"ui.task","task_id":"t#1","text":"看一下这个分支的测试为什么挂了","status":"done","started_at":1766100000000,"pending":0,"task_count":1}
 {"type":"ui.task","task_id":"t#2","text":"推送到远程仓库","status":"needs_user","progress":"需要在电脑上确认权限","started_at":1766100010000,"pending":0,"task_count":2}
-{"type":"ui.result","task_id":"t#1","summary":"登录用例因为测试令牌过期失败了，已定位到原因。"}
+{"type":"ui.result","task_id":"t#1","summary":"登录用例因为测试令牌过期失败了，已定位到原因。","detail":"登录用例因为测试令牌过期失败了，已定位到原因。\n建议更新测试令牌后再跑一遍。"}
 {"type":"ui.stats","heard_count":3,"task_count":1,"duration":128}
 {"type":"ui.error","code":"qwen_disconnected","message":"语音服务连接失败"}
 {"type":"ui.notice","code":"permission_denied","task_id":"t#2","message":"这件事需要你在电脑上处理"}
 {"type":"ui.session","worker":"somaxWorker","model":"qwen-audio-3.0-realtime-plus","voice":"longanqian"}
 {"type":"ping","ts":1766100000000}
 {"type":"pong","ts":1766100000000}
+{"type":"ui.dnd","enabled":true}
+{"type":"ui.notice","code":"visual","message":"午饭时间到了，记得吃饭呀～"}
+{"type":"ui.mood","mood":"happy","hour":18}
+{"type":"ui.mood","hour":23}

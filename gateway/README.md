@@ -1,7 +1,7 @@
-# somaX Mac Gateway (`gateway/`)
+# Soma Mac Gateway (`gateway/`)
 
-独立运行在 Mac 上的 somaX 主机端网关进程，负责：
-- 通过 mDNS (`_somax._tcp`) 广播局域网服务并接受 Korvo-1 WebSocket 连接（`/ws`）
+独立运行在 Mac 上的 Soma 主机端网关进程，负责：
+- 通过 mDNS (`_lulu._tcp`) 广播局域网服务并接受 Korvo-1 WebSocket 连接（`/ws`）
 - 双向转发 16 kHz 上行 / 24 kHz 下行 PCM16 20 ms 音频帧（14 字节小端帧头）
 - 持有到阿里云百炼 Qwen 实时语音的 WSS 连接（支持 `live` 与离线 `mock` 模式）
 - 通过无头 `claude -p ... --output-format stream-json --verbose --permission-prompts none` 异步驱动 `/Users/zhiyongchen/Projects/somaxWorker`（单并发队列、`--resume` 持久化上下文、15 分钟超时、权限拒绝自动标记 `needs_user`）
@@ -33,3 +33,17 @@ npm run mock-device -- --url ws://127.0.0.1:8765/ws --scripted
 ```bash
 npm run dev
 ```
+
+## Camera / vision notes (Soma)
+
+- Device UI camera toggle reports `camera.state` to the gateway so `control_camera status` matches the on-device preview.
+- Appearance / "look at me" requests should use `see_camera` (works even if preview is off; the board can capture temporarily).
+- While the preview is on, firmware skips 24fps JPEG clip decode and only converts full 640x480 frames when a snapshot is pending, to keep the inline preview smoother.
+
+## 其他模块
+
+- **本地记忆中枢** `src/memory/`：见 [docs/02-gateway/本地记忆中枢.md](../docs/02-gateway/本地记忆中枢.md)。手动审校：`npm run memory:consolidate`。
+- **唤醒词** `src/kws/`：调用 `scripts/kws-worker.py`，模型和关键词文件在 `~/.config/somax/kws-model/`。
+- **主动陪伴** `src/proactive/`：主动语音默认关闭；沉默视觉陪伴默认开启，只发屏幕气泡。
+- **视觉** `src/vision/`：处理板上拍照。
+- 健康检查：`GET http://127.0.0.1:8765/health`。

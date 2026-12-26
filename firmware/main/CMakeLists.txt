@@ -4,13 +4,20 @@ idf_component_register(
         "bringup_audio.c"
         "bringup_input.c"
         "bringup_ui.c"
-        "somax_config.c"
-        "somax_net.c"
-        "somax_proto.c"
-        "somax_ws.c"
-        "somax_audio.c"
-        "somax_ui.c"
-    INCLUDE_DIRS "."
+        "lulu_config.c"
+        "lulu_net.c"
+        "lulu_proto.c"
+        "lulu_ws.c"
+        "lulu_audio.c"
+        "lulu_ui.c"
+        "lulu_cam.c"
+        "lulu_csi.c"
+        "fonts/lulu_fonts.c"
+        "fonts/lulu_font_serif_14.c"
+        "fonts/lulu_font_serif_18.c"
+        "fonts/lulu_font_serif_24.c"
+    INCLUDE_DIRS "." "fonts" "ui"
+
     REQUIRES
         esp_psram
         spi_flash
@@ -23,7 +30,37 @@ idf_component_register(
         esp_netif
         freertos
         esp_ringbuf
+        esp_http_client
 )
 
 # LVGL 9.6 deprecates lv_obj_add/clear_flag; keep Stage 0 code compiling cleanly.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-deprecated-declarations -Wno-format-truncation)
+
+# Compile-time character selection (Kconfig choice LULU_UI_CHARACTER):
+# only the chosen character's sprites are compiled and linked into the app.
+if(CONFIG_LULU_UI_CHARACTER_LULU_CHRISTMAS)
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "ui/characters/lulu/lulu_player.c"
+        "ui/characters/lulu_christmas/xmas_clip_statics.c"
+        "ui/characters/lulu_christmas/xmas_clip_01_gift_hug.c"
+        "ui/characters/lulu_christmas/xmas_clip_02_hat_adjust.c"
+        "ui/characters/lulu_christmas/xmas_clip_03_look_around.c"
+        "ui/characters/lulu_christmas/xmas_clip_04_happy_wave.c"
+        "ui/characters/lulu_christmas/xmas_tree_img.c")
+elseif(CONFIG_LULU_UI_CHARACTER_SHIBA)
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "ui/characters/lulu/lulu_player.c"
+        "ui/characters/shiba/shiba_clip_statics.c"
+        "ui/characters/shiba/shiba_clip_01_scratch_head.c"
+        "ui/characters/shiba/shiba_clip_02_yawn_stretch.c"
+        "ui/characters/shiba/shiba_clip_03_look_around.c"
+        "ui/characters/shiba/shiba_clip_04_happy_speak.c")
+elseif(NOT CONFIG_LULU_UI_CHARACTER_XIAOBAN)
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "ui/characters/lulu/lulu_player.c"
+        "ui/characters/lulu/lulu_clip_statics.c"
+        "ui/characters/lulu/lulu_clip_01_scratch_head.c"
+        "ui/characters/lulu/lulu_clip_02_yawn_stretch.c"
+        "ui/characters/lulu/lulu_clip_03_look_around.c"
+        "ui/characters/lulu/lulu_clip_04_happy_speak.c")
+endif()
