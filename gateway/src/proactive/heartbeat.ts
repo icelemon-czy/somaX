@@ -16,7 +16,8 @@ import type { MemoryHub } from "../memory/hub.js";
 import { MemoryLlm, extractJsonObject } from "../memory/llm.js";
 import { todayLocal } from "../memory/store.js";
 import { inQuietHours } from "./engine.js";
-import type { PresenceSensors, SensorsHealth } from "./sensors/index.js";
+import type { PresenceSensors, SensorsHealth, StructuredPresence } from "./sensors/index.js";
+import type { AnnounceUrgency } from "../audio/announcer.js";
 
 export type HeartbeatMood = "happy" | "curious" | "sleepy" | "calm";
 export type BoardMood = "happy" | "curious" | "sleepy";
@@ -65,12 +66,20 @@ export interface HeartbeatDeps {
   firstTickDelayMs?: number;
   /** Optional read-only presence sensors; their one-line summaries go into the prompt. */
   sensors?: PresenceSensors | null;
+  /** Enabled only when heartbeat bubbles may be spoken aloud. */
+  announce?: {
+    context: () => { lastSpokenAt: number | null; heartbeatSpokenToday: number; blockReason: string | null };
+    submit: (d: { text: string; speak: boolean; reason?: string; urgency?: AnnounceUrgency }) => void;
+  };
 }
 
 export interface HeartbeatDecision {
   action: "quiet" | "bubble";
   text?: string;
   mood?: BoardMood;
+  speak?: boolean;
+  speak_reason?: string;
+  urgency?: AnnounceUrgency;
 }
 
 export interface HeartbeatHealth {
@@ -101,6 +110,20 @@ export const HEARTBEAT_RECENT_THOUGHTS_MAX = 8;
 const RECENT_SUMMARY_MAX_CHARS = 400;
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+export const HEARTBEAT_SPEAK_SYSTEM = [
+  "你是 Soma，放在桌上的卡通小伙伴：温和、友善、有一点好奇，不是客服，不说套话，想法要短、自然、像自言自语。",
+  "现在是一次「心跳」：你想一想此刻要不要冒一个小气泡，以及这个气泡适合说出声，还是只显示在屏幕上。",
+  "大多数心跳都应该保持安静，返回 {\"action\":\"quiet\"}。",
+  "只有当你确实有一个自然、温暖、贴合当下的小想法时，才返回 {\"action\":\"bubble\",\"text\":\"...\",\"mood\":\"happy|curious|sleepy\",\"speak\":true或false,\"speak_reason\":\"简短原因\",\"urgency\":\"low|normal|high\"}。",
+  "text 只能是一句很短的中文，最多 28 个字，不用表情符号，不连环追问，不催促，不说教。",
+  "只有在确定对方在场、此刻开口很自然且不会打扰对方时，speak 才为 true。对方不在、不确定在不在、正在专注工作、或只是无关紧要的自言自语时，speak 为 false。",
+  "说出声的内容必须是通用、温和的话。绝对不要说出屏幕、窗口、项目、代码或记忆里的私人细节；涉及这些内容时 speak 必须为 false。",
+  "text 中绝对不要出现唤醒词 Soma（也不要写索玛、索马等同音词）。",
+  "不要重复「最近冒过的想法」里的内容，也不要每次都说同样的问候。",
+  "不要编造记忆里没有的事情。",
+  "只输出一个 JSON 对象，不要输出其他文字。"
+].join("\n");
 
 export const HEARTBEAT_SYSTEM = [
   "你是 Soma，放在桌上的卡通小伙伴：温和、友善、有一点好奇，不是客服，不说套话，想法要短、自然、像自言自语。名字写作 Soma。",
@@ -162,12 +185,25 @@ function normalizeForCompare(s: string): string {
 export function parseHeartbeatDecision(reply: string): HeartbeatDecision {
   const obj = extractJsonObject(reply ?? "");
   if (!obj || typeof obj !== "object") return { action: "quiet" };
-  const o = obj as { action?: unknown; text?: unknown; mood?: unknown };
+  const o = obj as {
+    action?: unknown;
+    text?: unknown;
+    mood?: unknown;
+    speak?: unknown;
+    speak_reason?: unknown;
+    urgency?: unknown;
+  };
   if (o.action !== "bubble") return { action: "quiet" };
   const text = sanitizeThought(o.text);
   if (!text) return { action: "quiet" };
   const mood = o.mood === "happy" || o.mood === "curious" || o.mood === "sleepy" ? o.mood : undefined;
-  return mood ? { action: "bubble", text, mood } : { action: "bubble", text };
+  const decision: HeartbeatDecision = { action: "bubble", text, speak: o.speak === true };
+  if (mood) decision.mood = mood;
+  if (typeof o.speak_reason === "string" && o.speak_reason.trim()) {
+    decision.speak_reason = Array.from(o.speak_reason.replace(/\s+/g, " ").trim()).slice(0, 80).join("");
+  }
+  if (o.urgency === "low" || o.urgency === "normal" || o.urgency === "high") decision.urgency = o.urgency;
+  return decision;
 }
 
 function holidayNote(now: Date): string {
@@ -251,7 +287,7 @@ export class Heartbeat {
       "started intervalMs=" + interval +
       " cooldownMs=" + (this.deps.config.heartbeatCooldownMs ?? 30 * 60_000) +
       " quiet=" + (this.deps.config.heartbeatQuietStartHour ?? 23) + "-" + (this.deps.config.heartbeatQuietEndHour ?? 7) +
-      " (visual only, never speaks)"
+      (this.deps.announce ? " (smart speech enabled)" : " (visual only, never speaks)")
     );
   }
 
@@ -365,18 +401,26 @@ export class Heartbeat {
       }
 
       let senseContext = "";
+      let presence: StructuredPresence | null = null;
       if (this.deps.sensors) {
         try {
           senseContext = await this.deps.sensors.collect({ ...g, quietHours: false });
         } catch (err) {
           this.log("sensors error (ignored): " + String(err));
         }
+        if (this.deps.announce) {
+          try {
+            presence = await this.deps.sensors.readPresence();
+          } catch {
+            presence = null;
+          }
+        }
         const gs = this.deps.getGates();
         if (!gs.deviceConnected || !gs.devicePaired || gs.dnd || gs.inCall) {
           return this.skipSensors(!gs.deviceConnected ? "disconnected" : !gs.devicePaired ? "unpaired" : gs.dnd ? "dnd" : "in_call");
         }
       }
-      const decision = await this.think(now, senseContext);
+      const decision = await this.think(now, senseContext, presence);
       // Re-check gates: the user may have started talking or enabled DND while the LLM was thinking.
       const g2 = this.deps.getGates();
       if (!g2.deviceConnected || !g2.devicePaired || g2.dnd || g2.inCall) {
@@ -393,7 +437,17 @@ export class Heartbeat {
       }
 
       if (decision.action === "bubble" && decision.text) {
-        this.deps.send({ type: "ui.notice", code: "visual", message: decision.text });
+        if (this.deps.announce) {
+          this.deps.announce.submit({
+            text: decision.text,
+            speak: decision.speak === true,
+            // Keep free-form model reasons out of logs; they may mention private context.
+            reason: decision.speak === true ? "llm_speak" : "llm_silent",
+            urgency: decision.urgency
+          });
+        } else {
+          this.deps.send({ type: "ui.notice", code: "visual", message: decision.text });
+        }
         const mood = decision.mood ?? this.boardMood();
         if (mood) {
           this.deps.send({ type: "ui.mood", mood, hour: after.getHours() });
@@ -431,10 +485,11 @@ export class Heartbeat {
   }
 
   /** Ask the LLM. Any failure -> quiet. */
-  private async think(now: Date, senseContext = ""): Promise<HeartbeatDecision> {
+  private async think(now: Date, senseContext = "", presence: StructuredPresence | null = null): Promise<HeartbeatDecision> {
     try {
       this.llmCalls += 1;
-      const res = await this.deps.llm.complete(HEARTBEAT_SYSTEM, this.buildPrompt(now, senseContext));
+      const system = this.deps.announce ? HEARTBEAT_SPEAK_SYSTEM : HEARTBEAT_SYSTEM;
+      const res = await this.deps.llm.complete(system, this.buildPrompt(now, senseContext, presence));
       if (!res.ok) {
         this.log("llm unavailable -> quiet (" + (res.error ?? "unknown") + ")");
         return { action: "quiet" };
@@ -478,7 +533,7 @@ export class Heartbeat {
     }
   }
 
-  buildPrompt(now: Date, senseContext = ""): string {
+  buildPrompt(now: Date, senseContext = "", presence: StructuredPresence | null = null): string {
     const hh = String(now.getHours()).padStart(2, "0");
     const mm = String(now.getMinutes()).padStart(2, "0");
     const sinceMin =
@@ -493,8 +548,24 @@ export class Heartbeat {
       "最近冒过的想法（不要重复）：\n" + (this.state.recentThoughts.length ? this.state.recentThoughts.map((t) => "- " + t).join("\n") : "（无）"),
       "记忆（只读）：\n" + this.memorySnapshot(),
       ...(senseContext ? [senseContext] : []),
+      ...(this.deps.announce ? [this.announceContext(now, presence)] : []),
       "请输出 JSON：{\"action\":\"quiet\"} 或 {\"action\":\"bubble\",\"text\":\"...\",\"mood\":\"happy|curious|sleepy\"}"
     ].join("\n\n");
+  }
+
+  private announceContext(now: Date, presence: StructuredPresence | null): string {
+    const c = this.deps.announce!.context();
+    const last =
+      c.lastSpokenAt === null
+        ? "还没有主动说过话"
+        : Math.max(0, Math.round((now.getTime() - c.lastSpokenAt) / 60_000)) + " 分钟前";
+    return [
+      "开口判断参考（只读）：",
+      "- " + (presence?.summary ?? "在场判断=unknown"),
+      "- 上次主动开口：" + last,
+      "- 今天已主动开口次数：" + c.heartbeatSpokenToday,
+      "- 当前是否允许开口：" + (c.blockReason ? "不允许（" + c.blockReason + "），请设 speak=false" : "允许，由你判断")
+    ].join("\n");
   }
 
   health(): HeartbeatHealth {

@@ -1,0 +1,6 @@
+dependencies:
+  espressif/dl_fft: ">=0.6.0"
+  espressif/esp-dl: 3.3.17
+  idf: ">=5.0"
+description: Lean esp-sr 3.0.0 subset (linear AEC only) for Soma
+version: 3.0.0

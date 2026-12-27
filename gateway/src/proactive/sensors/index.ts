@@ -19,9 +19,10 @@ import os from "node:os";
 import path from "node:path";
 import type { GatewayConfig } from "../../config.js";
 import { describeImage, saveSnapshotJpeg } from "../../vision/snapshot.js";
-import { activityLabel, classifyActivity, readIdleSeconds, type ActivityClass, type ActivityTrackerState } from "./activity.js";
+import { ACTIVITY_AWAY_IDLE_SEC, ACTIVITY_WORKING_IDLE_SEC, activityLabel, classifyActivity, readIdleSeconds, type ActivityClass, type ActivityTrackerState } from "./activity.js";
 import { createReadOnlyRunner, type CommandRunner } from "./exec.js";
 import { parseGitRoots, senseGit } from "./git.js";
+import type { CsiPresence, PresenceVerdict } from "../../map/home-map.js";
 import { captureTempScreenshot, readForeground, sensitiveSkipReason, type PermissionState } from "./screen.js";
 
 export type SensorName = "git" | "activity" | "camera" | "screen" | "screenshot";
@@ -81,6 +82,8 @@ export interface SensorDeps {
   tempRoot?: string;
   log?: (msg: string) => void;
   now?: () => Date;
+  /** Cached CSI presence; reading it does not trigger any capture. */
+  getCsiPresence?: () => CsiPresence;
 }
 
 export const SENSOR_TEMP_PREFIX = "lulu-sense-";
@@ -117,6 +120,37 @@ export function pauseReasonFor(g: SensorGates): string | null {
   return null;
 }
 
+export interface StructuredPresence {
+  verdict: PresenceVerdict;
+  macIdleSeconds: number | null;
+  csi: CsiPresence | null;
+  summary: string;
+}
+
+/** Combine read-only Mac activity and smoothed CSI. Never captures camera images. */
+export function combinePresence(macIdleSeconds: number | null, csi: CsiPresence | null): StructuredPresence {
+  let verdict: PresenceVerdict = "unknown";
+  if (macIdleSeconds !== null && macIdleSeconds < ACTIVITY_WORKING_IDLE_SEC) {
+    verdict = "present";
+  } else if (csi?.verdict === "present") {
+    verdict = "present";
+  } else if (macIdleSeconds !== null && macIdleSeconds >= ACTIVITY_AWAY_IDLE_SEC) {
+    verdict = "likely_away";
+  } else if (csi?.verdict === "likely_away") {
+    verdict = "likely_away";
+  } else if (macIdleSeconds !== null && macIdleSeconds < ACTIVITY_AWAY_IDLE_SEC) {
+    // Mac used within the last five minutes and CSI does not contradict it.
+    verdict = "present";
+  }
+  const mac = macIdleSeconds === null ? "Mac 活动未知" : `Mac 键鼠空闲 ${Math.round(macIdleSeconds)} 秒`;
+  return {
+    verdict,
+    macIdleSeconds,
+    csi,
+    summary: `在场判断=${verdict}；${mac}；${csi?.summary ?? "CSI：暂无有效数据"}`
+  };
+}
+
 export class PresenceSensors {
   private readonly deps: SensorDeps;
   private readonly run: CommandRunner;
@@ -148,6 +182,26 @@ export class PresenceSensors {
 
   private now(): Date {
     return this.deps.now?.() ?? new Date();
+  }
+
+  /** Lightweight presence check for deciding whether to speak aloud. */
+  async readPresence(): Promise<StructuredPresence> {
+    if (!this.enabled) return combinePresence(null, null);
+    let idle: number | null = null;
+    if (this.status.activity.enabled) {
+      try {
+        idle = await readIdleSeconds(this.run);
+      } catch {
+        idle = null;
+      }
+    }
+    let csi: CsiPresence | null = null;
+    try {
+      csi = this.deps.getCsiPresence?.() ?? null;
+    } catch {
+      csi = null;
+    }
+    return combinePresence(idle, csi);
   }
 
   visionAvailable(): boolean {

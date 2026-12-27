@@ -1,4 +1,6 @@
 #include "lulu_audio.h"
+#include "lulu_aec.h"
+#include "lulu_aec.h"
 #include "lulu_proto.h"
 #include "lulu_ws.h"
 #include "lulu_config.h"
@@ -28,12 +30,21 @@ static const char *TAG = "lulu_audio";
 #define MIC_FRAME_BYTES     (MIC_SAMPLES_PER_CH * MIC_CHANNELS * (MIC_BITS / 8))
 #define DOWNLINK_RING_BYTES (LULU_DOWNLINK_FRAME_BYTES * 800) /* 16 s of 24 kHz mono, in PSRAM */
 #define PLAYBACK_TAIL_US           (150 * 1000)
-#define PLAYBACK_PREBUF_BYTES      (LULU_DOWNLINK_FRAME_BYTES * 7) /* 140 ms at 24 kHz mono */
-#define PLAYBACK_PREBUF_MAX_WAIT_US (60 * 1000)                    /* cap startup wait at 60 ms */
+#define PLAYBACK_PREBUF_BYTES      (LULU_DOWNLINK_FRAME_BYTES * 10) /* 200 ms at 24 kHz mono */
+#define PLAYBACK_PREBUF_MAX_WAIT_US (100 * 1000)                   /* cap startup wait at 100 ms */
 #define PLAYBACK_FADE_IN_FRAMES    160                             /* 10 ms linear fade-in at 16 kHz */
 #define PLAYBACK_BURST_IDLE_US     (200 * 1000)                    /* gap before next burst re-buffers */
 #define ECHO_TAIL_US        (200 * 1000)
-#define BARGE_IN_STRONG_RMS 2500.0f
+#define IDLE_ANNOUNCE_TAIL_US (700 * 1000)  /* idle announcement: keep KWS uplink closed this long after playback */
+#define BARGE_IN_STRONG_RMS 2500.0f   /* fallback (no AEC): raw mic RMS needed to interrupt */
+/* Barge-in hardening (AEC-cleaned mic, evaluated every 20 ms frame). */
+#define BARGE_SUSTAIN_FRAMES       18                 /* 18 x 20 ms = 360 ms of consecutive speech */
+#define BARGE_SUSTAIN_MISS_FRAMES  2                  /* tolerate up to 2 quiet frames inside the run */
+#define BARGE_COOLDOWN_US          (1000 * 1000)      /* at most one barge-in per second */
+#define BARGE_MIN_RMS_PLAYING      700.0f             /* floor while the speaker is actively playing */
+#define BARGE_MIN_RMS_TAIL         450.0f             /* floor in the echo tail after playback stops */
+#define BARGE_ECHO_FLOOR_MULT      3.0f               /* speech must be >= 3x the residual echo floor */
+#define BARGE_PREROLL_FRAMES       20                 /* 400 ms of cleaned audio kept for the opening syllable */
 /* ES8389 + I2S1 run full duplex on one shared clock: mic (RX) and speaker (TX)
  * must use the same sample rate and slot layout. Keep the codec at 16 kHz stereo
  * and resample the 24 kHz mono downlink to 16 kHz stereo in software. */
@@ -53,6 +64,7 @@ static int16_t *s_preroll;
 static int s_preroll_pos;
 static int s_preroll_count;
 static bool s_idle_streaming;
+static bool s_idle_ann_gated;
 static bool s_muted;
 static bool s_playing;
 static bool s_vad;
@@ -212,6 +224,18 @@ uint8_t lulu_audio_get_play_level(void)
     return s_play_level;
 }
 
+bool lulu_audio_idle_speech_active(void)
+{
+    return !s_call_active && s_speaker_enabled && lulu_audio_is_speaking();
+}
+
+void lulu_audio_stop_idle_playback(void)
+{
+    if (s_call_active) return;
+    lulu_audio_flush(0);
+    ESP_LOGI(TAG, "idle announcement stopped by tap");
+}
+
 static uint32_t s_echo_gated = 0;
 static uint32_t s_drop_stale = 0;
 static uint32_t s_drop_full = 0;
@@ -315,6 +339,7 @@ static void playback_task(void *arg)
                 }
             }
             if (n_out > 0) {
+                lulu_aec_push_reference(out, n_out);
                 int werr = esp_codec_dev_write(s_spk, out, (int)(n_out * SPK_CHANNELS * sizeof(int16_t)));
                 s_spk_written += n_out;
                 if (werr != ESP_OK && s_spk_write_errs++ < 5) {
@@ -405,23 +430,143 @@ static void mix_mono(const int16_t *stereo, int16_t *mono, int samples)
     }
 }
 
-static void maybe_barge_in(void)
+static float frame_rms(const int16_t *pcm, int n)
 {
-    if (!s_call_active || s_muted) return;
-    if (!s_vad) return;
-    if (!playback_active_within(ECHO_TAIL_US)) return;
-    /* Speaker echo can trip the local VAD; only a strong close-range voice may interrupt. */
-    if (0.5f * (s_l_rms + s_r_rms) < BARGE_IN_STRONG_RMS) return;
+    double acc_sq = 0;
+    for (int i = 0; i < n; i++) acc_sq += (double)pcm[i] * (double)pcm[i];
+    return (float)sqrt(acc_sq / (double)n);
+}
 
+static bool s_aec_active = false;
+static int16_t *s_barge_preroll;                   /* cleaned frames, ring of BARGE_PREROLL_FRAMES */
+static int s_barge_preroll_pos;
+static int s_barge_preroll_count;
+static int s_barge_run;                           /* consecutive speech frames */
+static int s_barge_miss;
+static float s_echo_floor = 100.0f;               /* residual echo level of the cleaned mic while playing */
+static int64_t s_last_barge_us;
+static uint32_t s_barged_resp_hash;                /* response already interrupted once */
+static bool s_barge_uplink_open;                  /* after barge-in, stream cleaned mic until playback ends */
+static uint32_t s_barge_suppressed;
+
+static void barge_preroll_push(const int16_t *mono)
+{
+    if (!s_barge_preroll) return;
+    memcpy(s_barge_preroll + (size_t)s_barge_preroll_pos * MIC_SAMPLES_PER_CH, mono, LULU_UPLINK_FRAME_BYTES);
+    s_barge_preroll_pos = (s_barge_preroll_pos + 1) % BARGE_PREROLL_FRAMES;
+    if (s_barge_preroll_count < BARGE_PREROLL_FRAMES) s_barge_preroll_count++;
+}
+
+static esp_err_t send_uplink_frame(uint8_t *packet, const int16_t *pcm)
+{
+    size_t out_len = 0;
+    if (lulu_audio_frame_encode(packet, LULU_AUDIO_HEADER_BYTES + LULU_UPLINK_FRAME_BYTES,
+                                 &out_len, LULU_AUDIO_KIND_UPLINK, s_up_seq++, 0,
+                                 (const uint8_t *)pcm, LULU_UPLINK_FRAME_BYTES) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    if (lulu_ws_send_bin(packet, out_len) != ESP_OK) return ESP_FAIL;
+    s_up_frames++;
+    return ESP_OK;
+}
+
+/* Sends the stored pre-barge-in frames (oldest first), excluding the current frame. */
+static void barge_preroll_flush(uint8_t *packet)
+{
+    if (!s_barge_preroll || s_barge_preroll_count <= 1) {
+        s_barge_preroll_count = 0;
+        return;
+    }
+    int n = s_barge_preroll_count - 1;            /* last stored frame is the current one */
+    int start = (s_barge_preroll_pos - s_barge_preroll_count + BARGE_PREROLL_FRAMES) % BARGE_PREROLL_FRAMES;
+    for (int k = 0; k < n; k++) {
+        int idx = (start + k) % BARGE_PREROLL_FRAMES;
+        send_uplink_frame(packet, s_barge_preroll + (size_t)idx * MIC_SAMPLES_PER_CH);
+    }
+    ESP_LOGI(TAG, "barge-in: forwarded %d pre-roll frames (%d ms)", n, n * MIC_FRAME_MS);
+    s_barge_preroll_count = 0;
+}
+
+static float barge_threshold(bool playing_now)
+{
+    if (!s_aec_active) {
+        /* Raw mic still carries the full speaker echo: keep the old conservative bar. */
+        return BARGE_IN_STRONG_RMS;
+    }
+    float thr = playing_now ? BARGE_MIN_RMS_PLAYING : BARGE_MIN_RMS_TAIL;
+    float adaptive = s_echo_floor * BARGE_ECHO_FLOOR_MULT;
+    return adaptive > thr ? adaptive : thr;
+}
+
+/* Per 20 ms frame barge-in detector on the AEC-cleaned mic.
+ * Returns true on the frame where a barge-in is confirmed. */
+static bool barge_detect(float clean_rms, uint8_t *packet)
+{
+    bool playing_now = playback_active_within(PLAYBACK_TAIL_US);
+    bool in_window = playback_active_within(ECHO_TAIL_US);
+    if (!in_window) {
+        s_barge_run = 0;
+        s_barge_miss = 0;
+        s_barge_uplink_open = false;
+        return false;
+    }
+    float thr = barge_threshold(playing_now);
+    bool speech = clean_rms >= thr;
+
+    /* Track the residual echo floor from non-speech frames while audio is playing. */
+    if (!speech && playing_now) {
+        if (clean_rms < s_echo_floor) {
+            s_echo_floor = 0.8f * s_echo_floor + 0.2f * clean_rms;   /* fall fast */
+        } else {
+            s_echo_floor = 0.98f * s_echo_floor + 0.02f * clean_rms; /* rise slowly */
+        }
+        if (s_echo_floor < 20.0f) s_echo_floor = 20.0f;
+    }
+
+    if (!s_call_active || s_muted) {
+        s_barge_run = 0;
+        s_barge_miss = 0;
+        return false;
+    }
+    if (s_barge_uplink_open) return false;
+
+    if (speech) {
+        s_barge_run++;
+        s_barge_miss = 0;
+    } else if (s_barge_run > 0 && ++s_barge_miss > BARGE_SUSTAIN_MISS_FRAMES) {
+        s_barge_run = 0;
+        s_barge_miss = 0;
+    }
+    if (s_barge_run < BARGE_SUSTAIN_FRAMES) return false;
+
+    s_barge_run = 0;
+    s_barge_miss = 0;
+    int64_t now = esp_timer_get_time();
+    uint32_t resp = s_active_resp_hash;
+    if (s_last_barge_us != 0 && (now - s_last_barge_us) < BARGE_COOLDOWN_US) {
+        s_barge_suppressed++;
+        return false;
+    }
+    if (resp != 0 && resp == s_barged_resp_hash) {
+        s_barge_suppressed++;
+        return false;                             /* this response was already interrupted once */
+    }
+
+    s_last_barge_us = now;
+    s_barged_resp_hash = resp;
+    s_barge_uplink_open = true;
     s_barge_ins++;
-    char *json = lulu_json_barge_in(NULL, "local_vad");
+    char *json = lulu_json_barge_in(NULL, "local_vad", resp);
     if (json) {
         lulu_ws_send_text(json);
         free(json);
     }
-    lulu_audio_flush(s_active_resp_hash);
+    barge_preroll_flush(packet);
+    lulu_audio_flush(resp);
     s_playing = false;
-    ESP_LOGI(TAG, "Local VAD barge_in (#%lu)", (unsigned long)s_barge_ins);
+    ESP_LOGI(TAG, "Local barge_in (#%lu) resp_hash=%08lx rms=%.0f thr=%.0f echo_floor=%.0f aec=%d",
+             (unsigned long)s_barge_ins, (unsigned long)resp, clean_rms, thr, s_echo_floor, (int)s_aec_active);
+    return true;
 }
 
 static void capture_task(void *arg)
@@ -440,6 +585,12 @@ static void capture_task(void *arg)
     double sum_l = 0, sum_r = 0;
     uint32_t acc = 0;
     uint32_t frame = 0;
+    int16_t *clean = (int16_t *)heap_caps_malloc(LULU_UPLINK_FRAME_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!clean) {
+        ESP_LOGE(TAG, "audio buffer alloc failed");
+        vTaskDelete(NULL);
+        return;
+    }
 
     while (1) {
         esp_err_t ret = esp_codec_dev_read(s_mic, stereo, MIC_FRAME_BYTES);
@@ -472,7 +623,6 @@ static void capture_task(void *arg)
             } else {
                 s_vad = false;
             }
-            maybe_barge_in();
             bringup_state_set_audio(true, s_pa_muted, s_l_rms, s_r_rms, s_l_db, s_r_db, frame);
             sum_l = sum_r = 0;
             acc = 0;
@@ -488,37 +638,62 @@ static void capture_task(void *arg)
                      (unsigned long)s_echo_gated, (int)lulu_audio_is_playing(), (unsigned long)ring_queued_bytes());
         }
 
+        /* Every 20 ms frame: mic -> mono -> AEC -> barge-in detector, independent of the link state
+         * so the echo canceller and its reference alignment stay continuous. */
+        mix_mono(stereo, mono, MIC_SAMPLES_PER_CH);
+        lulu_aec_process_mic(mono, clean);
+        memcpy(mono, clean, LULU_UPLINK_FRAME_BYTES);
+        float clean_rms = frame_rms(mono, MIC_SAMPLES_PER_CH);
+        bool pb_window = playback_active_within(ECHO_TAIL_US);
+        if (pb_window && !s_barge_uplink_open) {
+            barge_preroll_push(mono);
+        }
+        bool barged = barge_detect(clean_rms, packet);
+        if (!pb_window) {
+            s_barge_preroll_count = 0;
+        }
+
         if (!s_muted && lulu_ws_is_ready()) {
             static int s_wake_hangover = 0;
             bool should_send = false;
-            mix_mono(stereo, mono, MIC_SAMPLES_PER_CH);
             bool idle_onset = false;
             if (s_call_active) {
                 s_wake_hangover = 0;
                 s_idle_streaming = false;
                 s_preroll_count = 0;
                 should_send = true;
-                if (playback_active_within(ECHO_TAIL_US)) {
-                    double acc_sq = 0;
-                    for (int i = 0; i < MIC_SAMPLES_PER_CH; i++) acc_sq += (double)mono[i] * (double)mono[i];
-                    float up_rms = (float)sqrt(acc_sq / (double)MIC_SAMPLES_PER_CH);
-                    if (up_rms < BARGE_IN_STRONG_RMS) {
-                        /* gate speaker echo so Qwen server_vad does not interrupt its own reply */
-                        memset(mono, 0, LULU_UPLINK_FRAME_BYTES);
-                        s_echo_gated++;
-                    }
+                if (!barged && !s_barge_uplink_open && pb_window) {
+                    /* While Soma is talking, hold the (cleaned) mic back so neither residual echo nor
+                     * an unconfirmed noise burst makes Qwen server_vad cut the reply. Once a sustained
+                     * barge-in is confirmed, the pre-roll above carries the opening syllable. */
+                    memset(mono, 0, LULU_UPLINK_FRAME_BYTES);
+                    s_echo_gated++;
                 }
             } else {
+                /* Idle announcement self-wake guard: while the speaker plays downlink speech with no
+                 * call active (plus a 700 ms echo tail), never stream idle audio to the Mac KWS. */
+                bool ann_gate = playback_active_within(IDLE_ANNOUNCE_TAIL_US);
+                if (ann_gate) {
+                    s_wake_hangover = 0;
+                    s_idle_streaming = false;
+                    s_idle_ann_gated = true;
+                    s_preroll_count = 0;
+                } else if (s_idle_ann_gated) {
+                    /* Tail over: drop anything captured during playback so the echo cannot be
+                     * replayed as pre-roll when the gate opens again. */
+                    s_idle_ann_gated = false;
+                    s_preroll_count = 0;
+                    s_preroll_pos = 0;
+                    s_wake_hangover = 0;
+                }
                 /* Idle offline wake-word gate: stream only when room audio exceeds speech threshold,
                  * with 1.2s hangover (60 x 20ms frames), so Mac Sherpa-ONNX KWS can wake on "Soma / 你好 Soma"
                  * at zero cloud cost and zero quiet-room Wi-Fi overhead. */
-                double acc_sq = 0;
-                for (int i = 0; i < MIC_SAMPLES_PER_CH; i++) acc_sq += (double)mono[i] * (double)mono[i];
-                float up_rms = (float)sqrt(acc_sq / (double)MIC_SAMPLES_PER_CH);
+                float up_rms = clean_rms;
                 if (up_rms >= 85.0f) {
                     s_wake_hangover = 60;
                 }
-                if (s_wake_hangover > 0) {
+                if (s_wake_hangover > 0 && !ann_gate) {
                     s_wake_hangover--;
                     should_send = true;
                     if (!s_idle_streaming) idle_onset = true;
@@ -528,7 +703,9 @@ static void capture_task(void *arg)
             /* Pre-roll: while idle and gated, keep the last ~500 ms so the soft onset of
              * "so-ma" (before RMS crosses the gate) is still sent to the Mac KWS. */
             if (!s_call_active && !should_send) {
-                if (s_preroll) {
+                if (s_idle_ann_gated) {
+                    s_preroll_count = 0;          /* do not keep speaker echo as wake pre-roll */
+                } else if (s_preroll) {
                     memcpy(s_preroll + (size_t)s_preroll_pos * MIC_SAMPLES_PER_CH, mono, LULU_UPLINK_FRAME_BYTES);
                     s_preroll_pos = (s_preroll_pos + 1) % IDLE_PREROLL_FRAMES;
                     if (s_preroll_count < IDLE_PREROLL_FRAMES) s_preroll_count++;
@@ -566,6 +743,7 @@ esp_err_t lulu_audio_start(void)
 {
     s_lock = xSemaphoreCreateMutex();
     s_preroll = heap_caps_calloc(IDLE_PREROLL_FRAMES * MIC_SAMPLES_PER_CH, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_barge_preroll = heap_caps_calloc(BARGE_PREROLL_FRAMES * MIC_SAMPLES_PER_CH, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     init_pa_gpio_muted();
     lulu_config_t cfg;
     lulu_config_get(&cfg);
@@ -615,16 +793,18 @@ esp_err_t lulu_audio_start(void)
     if (ret != ESP_OK) return ret;
     speaker_codec_init_at_boot();
     esp_codec_dev_set_in_gain(s_mic, 24.0f);
+    s_aec_active = lulu_aec_init();
 
     bringup_state_set_audio(true, true, 0, 0, -96.0f, -96.0f, 0);
-    xTaskCreatePinnedToCore(capture_task, "lulu_mic", 6144, NULL, 6, NULL, 1);
+    xTaskCreatePinnedToCore(capture_task, "lulu_mic", 10240, NULL, 6, NULL, 1);
     xTaskCreatePinnedToCore(playback_task, "lulu_spk", 4096, NULL, 5, NULL, 1);
     if (cfg.speaker_enabled) {
         lulu_audio_set_speaker_enabled(true);
     } else {
         gpio_set_level(BSP_POWER_AMP_IO, 0);
     }
-    ESP_LOGI(TAG, "Audio ready (16 kHz mic uplink + 24 kHz downlink player, PA=%s)", s_pa_muted ? "muted" : "on");
+    ESP_LOGI(TAG, "Audio ready (16 kHz mic uplink + 24 kHz downlink player, PA=%s, aec=%s)",
+             s_pa_muted ? "muted" : "on", s_aec_active ? "on" : "off");
     return ESP_OK;
 }
 
@@ -728,4 +908,9 @@ int lulu_audio_level_0_100(void)
     if (lvl < 0) lvl = 0;
     if (lvl > 100) lvl = 100;
     return lvl;
+}
+
+bool lulu_audio_aec_active(void)
+{
+    return s_aec_active;
 }

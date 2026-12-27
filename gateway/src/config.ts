@@ -45,7 +45,9 @@ export interface GatewayConfig {
   visualIntervalMs: number;
   /** Allow brief camera presence looks for spoken reminders. Default off. */
   proactivePresenceEnabled: boolean;
-  /** Heartbeat (心跳): periodic mostly-quiet inner-life loop, visual only. Default on. */
+  /** One-shot spoken announcements while idle: off | results | auto. Default auto. */
+  announceMode?: "off" | "results" | "auto";
+  /** Heartbeat (心跳): periodic mostly-quiet inner-life loop. Default on. */
   heartbeatEnabled: boolean;
   heartbeatIntervalMs: number;
   heartbeatCooldownMs: number;
@@ -185,9 +187,19 @@ export function loadConfig(opts?: {
   const rawMode = get("SOMAX_QWEN_MODE", "live").toLowerCase();
   const qwenMode: "live" | "mock" = rawMode === "mock" ? "mock" : "live";
 
+  const rawAnnounce = get("SOMAX_ANNOUNCE_MODE", "auto").trim().toLowerCase();
+  let announceMode: "off" | "results" | "auto" = "auto";
+  if (rawAnnounce === "off" || rawAnnounce === "results" || rawAnnounce === "auto") {
+    announceMode = rawAnnounce;
+  } else {
+    announceMode = "off";
+    warnings.push("Invalid SOMAX_ANNOUNCE_MODE; expected off, results or auto. Announcements disabled.");
+  }
+
   return {
     configDir,
     envPath,
+    announceMode,
     statePath,
     dashscopeApiKey: get("DASHSCOPE_API_KEY", get("TOKEN_PLAN_API_KEY", "")),
     qwenUrl: get(

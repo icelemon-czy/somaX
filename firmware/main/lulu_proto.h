@@ -151,13 +151,15 @@ char *lulu_json_hello(const char *fw_ver, const char *device_id, const char *tok
 char *lulu_json_pair_request(const char *code, const char *device_id);
 char *lulu_json_call_start(const char *source);
 char *lulu_json_call_hangup(const char *reason);
-char *lulu_json_barge_in(const char *response_id, const char *source);
+char *lulu_json_barge_in(const char *response_id, const char *source, uint32_t response_hash);
 char *lulu_json_audio_mute(bool muted);
 char *lulu_json_volume(int level);
 char *lulu_json_ping(int64_t ts);
 char *lulu_json_pong(int64_t ts);
 char *lulu_json_camera_state(bool enabled);
 char *lulu_json_ui_dnd(bool enabled);
+char *lulu_json_ui_audio(const char *announce_mode, bool speaker_enabled, int volume);
+char *lulu_json_announce_stop(void);
 char *lulu_json_csi_status(const char *room_id, bool active, int rssi, float pkt_rate,
                            int motion_score, const char *state);
 

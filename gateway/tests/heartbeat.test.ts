@@ -282,7 +282,7 @@ describe("heartbeat LLM decision", () => {
     assert.deepEqual(parseHeartbeatDecision("not json"), { action: "quiet" });
     assert.deepEqual(parseHeartbeatDecision('{"action":"bubble"}'), { action: "quiet" });
     assert.deepEqual(parseHeartbeatDecision('{"action":"speak","text":"hi"}'), { action: "quiet" });
-    assert.deepEqual(parseHeartbeatDecision('{"action":"bubble","text":"你好","mood":"angry"}'), { action: "bubble", text: "你好" });
+    assert.deepEqual(parseHeartbeatDecision('{"action":"bubble","text":"你好","mood":"angry"}'), { action: "bubble", text: "你好", speak: false });
   });
 });
 

@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { TaskStatus, UiTaskMessage } from "../protocol/types.js";
 import { loadPersistedState, savePersistedState } from "../config.js";
 import { parseStreamJsonLine, sanitizeSpokenText } from "./stream-parser.js";
+import { humanizeMechanicsText } from "../qwen/persona.js";
 import type { TaskRecord, WorkerSpawnFn } from "./types.js";
 
 /**
@@ -13,6 +14,7 @@ import type { TaskRecord, WorkerSpawnFn } from "./types.js";
  * URLs or file paths) but keeps line breaks and allows a longer excerpt.
  */
 export function screenDetail(raw: string, fallback: string, maxLen = 420): string {
+  raw = humanizeMechanicsText(raw || "");
   let s = (raw || "")
     .replace(/\r/g, "")
     .replace(/\`\`\`[\s\S]*?\`\`\`/g, " ")
@@ -136,7 +138,7 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
       taskId,
       text: text.trim(),
       status: "queued",
-      progress: "排队等待处理",
+      progress: "稍等，我想一下",
       startedAt: Date.now()
     };
     this.tasks.set(taskId, record);
@@ -244,7 +246,7 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
     this.activeTask = record;
     this.activeOutcomeOverride = null;
     record.status = "running";
-    record.progress = "正在启动处理";
+    record.progress = "正在想…";
     this.emit("task", this.toUiTask(record), record);
 
     const prefix = this.memoryPrefixFn?.(record.text)?.trim() ?? "";
@@ -259,7 +261,7 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
     } catch (err) {
       record.status = "failed";
       record.error = String(err);
-      record.progress = "启动后台任务失败";
+      record.progress = "这次没想出来";
       record.finishedAt = Date.now();
       this.activeTask = null;
       this.emit("task", this.toUiTask(record), record);
@@ -287,7 +289,7 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
           this.persistSessionId(ev.sessionId);
         } else if (ev.kind === "progress") {
           lastAssistantText = ev.text;
-          record.progress = ev.text;
+          record.progress = humanizeMechanicsText(ev.text);
           this.emit("task", this.toUiTask(record), record);
         } else if (ev.kind === "permission_denied") {
           sawPermissionDenied = true;
@@ -358,7 +360,7 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
       } else if (override === "timeout") {
         record.status = "timeout";
         record.progress = "任务超时已中止";
-        record.summary = "刚才的后台任务超时了，我先帮你停掉了。";
+        record.summary = "我想了挺久还没想出来，先停一下，你可以稍后再问我。";
         record.detail = record.summary;
         this.emit("task", this.toUiTask(record), record);
         this.emit("result", record, record.summary);
@@ -366,7 +368,7 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
         record.status = "needs_user";
         record.progress = "需要在电脑上处理";
         const spoken =
-          sanitizeSpokenText(finalResultText || lastAssistantText, 120) ||
+          humanizeMechanicsText(sanitizeSpokenText(finalResultText || lastAssistantText, 120)) ||
           "这件事超出了自动权限，需要你在电脑上处理。";
         record.summary = spoken;
         record.detail = screenDetail(finalResultText || lastAssistantText, spoken);
@@ -378,7 +380,7 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
         record.error = errObj ? errObj.message : stderrBuf.trim() || `exit code ${code}`;
         record.progress = "处理失败";
         const summary =
-          sanitizeSpokenText(finalResultText, 120) || "后台任务执行失败了，你可以稍后在电脑上看看。";
+          humanizeMechanicsText(sanitizeSpokenText(finalResultText, 120)) || "这个我刚才没想出来，你可以稍后再问我。";
         record.summary = summary;
         record.detail = screenDetail(finalResultText || lastAssistantText, summary);
         this.emit("task", this.toUiTask(record), record);
@@ -388,7 +390,7 @@ export class WorkerRunner extends EventEmitter<WorkerRunnerEvents> {
         record.status = "done";
         record.progress = undefined;
         const summary =
-          sanitizeSpokenText(finalResultText || lastAssistantText, 160) || "后台任务已经完成了。";
+          humanizeMechanicsText(sanitizeSpokenText(finalResultText || lastAssistantText, 160)) || "我想好了。";
         record.summary = summary;
         record.detail = screenDetail(finalResultText || lastAssistantText, summary);
         this.emit("task", this.toUiTask(record), record);

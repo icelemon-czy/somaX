@@ -38,6 +38,11 @@ bool lulu_audio_is_playing(void);
 bool lulu_audio_is_speaking(void);
 uint8_t lulu_audio_get_play_level(void);
 void lulu_audio_set_volume(uint8_t volume);
+bool lulu_audio_aec_active(void);
+/** True while an idle (no call) downlink speech announcement is playing on the speaker. */
+bool lulu_audio_idle_speech_active(void);
+/** Tap-to-stop: drop queued idle announcement audio locally (no-op during a call). */
+void lulu_audio_stop_idle_playback(void);
 
 #ifdef __cplusplus
 }

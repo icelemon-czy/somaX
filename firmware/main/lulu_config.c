@@ -70,6 +70,7 @@ esp_err_t lulu_config_init(void)
     memset(&s_cfg, 0, sizeof(s_cfg));
     s_cfg.volume = 60;
     s_cfg.speaker_enabled = true;
+    s_cfg.announce_mode = 2;
     s_cfg.gateway_port = 8765;
 
     esp_err_t err = nvs_flash_init();
@@ -110,6 +111,10 @@ esp_err_t lulu_config_init(void)
         uint8_t spk_en = 1; /* default ON: speaker is connected; user can mute in Settings */
         if (nvs_get_u8(h, "spk_en", &spk_en) == ESP_OK) {
             s_cfg.speaker_enabled = (spk_en != 0);
+        }
+        uint8_t ann = 2;
+        if (nvs_get_u8(h, "ann_mode", &ann) == ESP_OK && ann <= 2) {
+            s_cfg.announce_mode = ann;
         }
         nvs_close(h);
     }
@@ -208,6 +213,24 @@ esp_err_t lulu_config_set_speaker_enabled(bool enabled)
     esp_err_t err = open_rw(&h);
     if (err != ESP_OK) return err;
     nvs_set_u8(h, "spk_en", enabled ? 1 : 0);
+    err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+const char *lulu_announce_mode_str(uint8_t mode)
+{
+    return mode == 0 ? "off" : (mode == 1 ? "results" : "auto");
+}
+
+esp_err_t lulu_config_set_announce_mode(uint8_t mode)
+{
+    if (mode > 2) mode = 2;
+    s_cfg.announce_mode = mode;
+    nvs_handle_t h;
+    esp_err_t err = open_rw(&h);
+    if (err != ESP_OK) return err;
+    nvs_set_u8(h, "ann_mode", mode);
     err = nvs_commit(h);
     nvs_close(h);
     return err;

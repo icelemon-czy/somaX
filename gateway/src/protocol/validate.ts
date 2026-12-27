@@ -78,6 +78,13 @@ export function validateDeviceMessage(raw: unknown): ValidationResult {
       if (raw.response_id !== undefined && typeof raw.response_id !== "string") {
         return { ok: false, error: "barge_in.response_id must be a string" };
       }
+      if (
+        raw.response_hash !== undefined &&
+        (typeof raw.response_hash !== "number" || !Number.isInteger(raw.response_hash) ||
+          raw.response_hash < 0 || raw.response_hash > 0xffffffff)
+      ) {
+        return { ok: false, error: "barge_in.response_hash must be a uint32" };
+      }
       return { ok: true, message: raw as unknown as DeviceToGatewayMessage };
     }
     case "ping":
@@ -96,6 +103,29 @@ export function validateDeviceMessage(raw: unknown): ValidationResult {
     case "ui.dnd": {
       if (typeof raw.enabled !== "boolean") {
         return { ok: false, error: "ui.dnd.enabled must be a boolean" };
+      }
+      return { ok: true, message: raw as unknown as DeviceToGatewayMessage };
+    }
+    case "ui.audio": {
+      if (!["off", "results", "auto"].includes(String(raw.announce_mode))) {
+        return { ok: false, error: "ui.audio.announce_mode must be off|results|auto" };
+      }
+      if (typeof raw.speaker_enabled !== "boolean") {
+        return { ok: false, error: "ui.audio.speaker_enabled must be a boolean" };
+      }
+      if (
+        typeof raw.volume !== "number" ||
+        !Number.isInteger(raw.volume) ||
+        raw.volume < 0 ||
+        raw.volume > 100
+      ) {
+        return { ok: false, error: "ui.audio.volume must be an integer in [0, 100]" };
+      }
+      return { ok: true, message: raw as unknown as DeviceToGatewayMessage };
+    }
+    case "announce.stop": {
+      if (raw.reason !== undefined && typeof raw.reason !== "string") {
+        return { ok: false, error: "announce.stop.reason must be a string" };
       }
       return { ok: true, message: raw as unknown as DeviceToGatewayMessage };
     }

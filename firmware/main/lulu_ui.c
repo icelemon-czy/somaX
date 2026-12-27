@@ -2,6 +2,8 @@
 #include "lulu_fonts.h"
 #include "lulu_cam.h"
 #include "lulu_csi.h"
+#include "floorplan_map_img.h"
+#include "miniz.h"
 #include "lulu_net.h"
 #include "esp_http_client.h"
 #include "esp_heap_caps.h"
@@ -1242,7 +1244,7 @@ static void refresh_companion_labels(void)
         snprintf(hero_s, sizeof(hero_s), "开口插话可打断播报");
     } else if (s_task_pending > 0 && s_in_call) {
         hero_t = "在忙…";
-        snprintf(hero_s, sizeof(hero_s), "后台正在处理，仍可继续对话");
+        snprintf(hero_s, sizeof(hero_s), "我在想呢，还可以继续聊");
     } else {
         switch (s_call) {
         case LULU_CALL_CONNECTING:
@@ -1293,7 +1295,7 @@ static void refresh_companion_labels(void)
         set_text_color_if_changed(s_task_pill_lbl, COL_XMAS_BERRY);
 #else
         char pill[96];
-        snprintf(pill, sizeof(pill), "工作助手：%s", s_worker_name);
+        snprintf(pill, sizeof(pill), "Soma 在想事情");
         set_label_if_changed(s_task_pill_lbl, pill);
 #if LULU_UI_CHAR_IS_LULU
         set_bg_color_if_changed(s_task_pill, COL_PILL_GRAY);
@@ -1413,6 +1415,20 @@ static void notify_dnd_state(void)
     }
 }
 
+/* Report Settings > 音频 state (主动开口 mode, speaker on/off, volume) to the gateway,
+ * like ui.dnd: on connect/reconnect and whenever the user changes one of them. */
+static void notify_audio_settings(void)
+{
+    lulu_config_t cfg;
+    lulu_config_get(&cfg);
+    char *json = lulu_json_ui_audio(lulu_announce_mode_str(cfg.announce_mode),
+                                    lulu_audio_get_speaker_enabled(), (int)cfg.volume);
+    if (json) {
+        lulu_ws_send_text(json);
+        free(json);
+    }
+}
+
 static void toggle_dnd(void)
 {
     s_dnd = !s_dnd;
@@ -1447,6 +1463,7 @@ static void on_toggle_speaker(lv_event_t *e)
     bool next = !lulu_audio_get_speaker_enabled();
     lulu_audio_set_speaker_enabled(next);
     lulu_config_set_speaker_enabled(next);
+    notify_audio_settings();
 }
 
 #if LULU_UI_CHAR_IS_LULU
@@ -1596,6 +1613,18 @@ static void on_screen_pressed(lv_event_t *e)
         return;
     }
 
+    /* Idle announcement playing (no call): a tap stops it, without a tap bubble or a call. */
+    if (!s_in_call && lulu_audio_idle_speech_active()) {
+        lulu_audio_stop_idle_playback();
+        char *json = lulu_json_announce_stop();
+        if (json) {
+            lulu_ws_send_text(json);
+            free(json);
+        }
+        ESP_LOGI(TAG, "screen tap (%d,%d) -> stopped idle announcement", (int)pt.x, (int)pt.y);
+        return;
+    }
+
     int64_t now_ms = esp_timer_get_time() / 1000;
     tap_ripple_show(&pt);
 
@@ -1668,7 +1697,7 @@ static void on_screen_pressed(lv_event_t *e)
         } else {
             clip = &lulu_clip_03_look_around;
             clip_no = 3;
-            txt = "我在忙后台的事，等会儿陪你～";
+            txt = "我在想事情，等会儿陪你～";
         }
     } else if (!strcmp(ctx, "just_ended")) {
         clip = &lulu_clip_04_happy_speak;
@@ -2176,7 +2205,7 @@ static void build_companion(lv_obj_t *page)
     lv_label_set_long_mode(s_task_pill_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_width(s_task_pill_lbl, 286);
     lv_obj_center(s_task_pill_lbl);
-    lv_label_set_text(s_task_pill_lbl, "工作助手：Soma Worker");
+    lv_label_set_text(s_task_pill_lbl, "Soma 在想事情");
 
     /* Right below Wi-Fi: compact Camera ON/OFF toggle + inline 200x150 RGB565 preview box */
     s_btn_dnd = make_pill_btn(page, "勿扰", COL_PILL_SOFT, COL_TITLE, 96, 34, on_dnd, NULL);
@@ -2335,6 +2364,7 @@ static void settings_apply_volume(int v, bool persist)
             lulu_ws_send_text(json);
             free(json);
         }
+        notify_audio_settings();
     }
     if (s_vol_slider && lv_slider_get_value(s_vol_slider) != v) {
         lv_slider_set_value(s_vol_slider, v, LV_ANIM_OFF);
@@ -2364,6 +2394,30 @@ static lv_obj_t *settings_section_title(lv_obj_t *card, const char *txt)
     lv_obj_set_style_text_color(h, lv_color_hex(COL_ACCENT), 0);
     lv_obj_set_pos(h, 0, 0);
     return h;
+}
+
+static lv_obj_t *s_btn_ann[3];
+static lv_obj_t *s_btn_ann_lbl[3];
+
+static void refresh_announce_btns(void)
+{
+    lulu_config_t cfg;
+    lulu_config_get(&cfg);
+    for (int i = 0; i < 3; i++) {
+        if (!s_btn_ann[i]) continue;
+        bool sel = (cfg.announce_mode == (uint8_t)i);
+        set_bg_color_if_changed(s_btn_ann[i], sel ? COL_ACCENT : COL_PILL_SOFT);
+        if (s_btn_ann_lbl[i]) set_text_color_if_changed(s_btn_ann_lbl[i], sel ? 0xFFFFFF : COL_TITLE);
+    }
+}
+
+static void on_announce_mode(lv_event_t *e)
+{
+    uint8_t mode = (uint8_t)(intptr_t)lv_event_get_user_data(e);
+    lulu_config_set_announce_mode(mode);
+    refresh_announce_btns();
+    notify_audio_settings();
+    ESP_LOGI(TAG, "announce mode=%s", lulu_announce_mode_str(mode));
 }
 
 static void build_settings(lv_obj_t *page)
@@ -2411,14 +2465,14 @@ static void build_settings(lv_obj_t *page)
 
     lv_obj_t *vol_minus = make_pill_btn(acard, "-", COL_PILL_GRAY, COL_TITLE, 60, HIT_H,
                                        on_volume_step, (void *)(intptr_t)-5);
-    lv_obj_set_pos(vol_minus, 0, 176);
+    lv_obj_set_pos(vol_minus, 0, 146);
     lv_obj_t *vol_plus = make_pill_btn(acard, "+", COL_PILL_GRAY, COL_TITLE, 60, HIT_H,
                                       on_volume_step, (void *)(intptr_t)5);
-    lv_obj_set_pos(vol_plus, 282, 176);
+    lv_obj_set_pos(vol_plus, 282, 146);
 
     s_vol_slider = lv_slider_create(acard);
     lv_obj_set_size(s_vol_slider, 180, 16);
-    lv_obj_set_pos(s_vol_slider, 82, 195);
+    lv_obj_set_pos(s_vol_slider, 82, 165);
     lv_slider_set_range(s_vol_slider, 0, 100);
     lv_obj_set_ext_click_area(s_vol_slider, 18);
     lv_obj_set_style_bg_color(s_vol_slider, lv_color_hex(COL_PILL_GRAY), LV_PART_MAIN);
@@ -2434,9 +2488,24 @@ static void build_settings(lv_obj_t *page)
     lv_obj_add_event_cb(s_vol_slider, on_volume_slider, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_vol_slider, on_volume_slider, LV_EVENT_PRESS_LOST, NULL);
 
-    s_btn_spk = make_pill_btn(acard, "扬声器：已开", COL_LISTEN, 0xFFFFFF, 220, HIT_H, on_toggle_speaker, NULL);
-    lv_obj_set_pos(s_btn_spk, 0, 246);
+    s_btn_spk = make_pill_btn(acard, "扬声器：已开", COL_LISTEN, 0xFFFFFF, 220, 44, on_toggle_speaker, NULL);
+    lv_obj_set_pos(s_btn_spk, 0, 206);
     s_btn_spk_lbl = lv_obj_get_child(s_btn_spk, 0);
+
+    /* 主动开口: off / results only / auto (persisted in NVS, synced to the gateway) */
+    lv_obj_t *ann_lbl = lv_label_create(acard);
+    lv_label_set_text(ann_lbl, "主动开口");
+    lv_obj_set_style_text_font(ann_lbl, lulu_font_18, 0);
+    lv_obj_set_style_text_color(ann_lbl, lv_color_hex(COL_TITLE), 0);
+    lv_obj_set_pos(ann_lbl, 0, 266);
+    static const char *const ann_txt[3] = { "关", "仅结果", "自动" };
+    for (int i = 0; i < 3; i++) {
+        s_btn_ann[i] = make_pill_btn(acard, ann_txt[i], COL_PILL_SOFT, COL_TITLE, 76, 38,
+                                     on_announce_mode, (void *)(intptr_t)i);
+        lv_obj_set_pos(s_btn_ann[i], 104 + i * 82, 256);
+        s_btn_ann_lbl[i] = lv_obj_get_child(s_btn_ann[i], 0);
+    }
+    refresh_announce_btns();
 
     lv_obj_t *back = make_pill_btn(page, "返回", COL_ACCENT, 0xFFFFFF, 140, HIT_H, on_to_home, NULL);
     lv_obj_set_pos(back, 24, 404);
@@ -2444,31 +2513,37 @@ static void build_settings(lv_obj_t *page)
     lv_obj_set_pos(diag, 184, 404);
 }
 
+
 static void refresh_map_page(void);
 
-/* ============ 书房 · 实时感知 (single-node live Wi-Fi CSI monitor) ============ */
-#define MAP_TL_GAP      3
-#define MAP_WAVE_COL    0xE08A3C   /* warm amber waveform */
+/* ============ 书房 · 实时感知 (floor plan + single-node live Wi-Fi CSI overlay) ============ */
+#define MAP_WAVE_COL    0xE08A3C   /* warm amber */
 #define MAP_MOVE_COL    0xE08A3C   /* 活动 */
 #define MAP_STILL_COL   0x6EA86B   /* 静坐 */
 #define MAP_EMPTY_COL   0xD9CFC2   /* 无人 */
 #define MAP_CAL_COL     0xD8A24A   /* 校准中 */
-#define MAP_NONE_COL    0xF1EBE1   /* not recorded yet */
 
-static lv_obj_t *s_map_chart;
-static lv_chart_series_t *s_map_series;
-static lv_obj_t *s_map_wave_now;
-static lv_obj_t *s_map_tl[LULU_CSI_TIMELINE_LEN];
-static uint8_t s_map_tl_prev[LULU_CSI_TIMELINE_LEN];
+/* Korvo-1 sits on the right side of the study desk in the floor plan. */
+#define MAP_KORVO_X     FLOORPLAN_MAP_KORVO_X
+#define MAP_KORVO_Y     FLOORPLAN_MAP_KORVO_Y
+#define MAP_RING_N      3
+#define MAP_RING_MIN    30     /* ring diameter at the start of a pulse */
+#define MAP_RING_MAX    112    /* ring diameter at the end of a pulse */
+
+static lv_obj_t *s_map_img;
+static lv_image_dsc_t s_map_img_dsc;
+static uint8_t *s_map_px;                       /* 800x480 RGB565 in PSRAM */
+static lv_obj_t *s_map_ring[MAP_RING_N];
+static lv_obj_t *s_map_core;
 static lv_obj_t *s_map_d_badge;
 static lv_obj_t *s_map_d_badge_lbl;
 static lv_obj_t *s_map_d_score;
-static lv_obj_t *s_map_d_bar;
 static lv_obj_t *s_map_d_rssi;
 static lv_obj_t *s_map_d_rate;
-static lv_obj_t *s_map_d_hint;
 static lv_obj_t *s_map_btn_recal;
 static uint8_t s_map_tick;
+static uint32_t s_map_ring_col = MAP_CAL_COL;
+static int s_map_ring_speed = 1;               /* 0 calm, 1 normal, 2 active */
 
 static const char *map_state_cn(lulu_csi_state_t st)
 {
@@ -2503,17 +2578,6 @@ static uint32_t map_state_tint(lulu_csi_state_t st)
     }
 }
 
-static uint32_t map_tl_color(uint8_t st)
-{
-    switch (st) {
-    case LULU_CSI_EMPTY:  return MAP_EMPTY_COL;
-    case LULU_CSI_STILL:  return MAP_STILL_COL;
-    case LULU_CSI_MOVING: return MAP_MOVE_COL;
-    case LULU_CSI_CALIBRATING: return MAP_CAL_COL;
-    default:              return MAP_NONE_COL;
-    }
-}
-
 static void on_to_map(lv_event_t *e) { (void)e; show_page(LULU_PAGE_MAP); }
 
 static void on_map_recal(lv_event_t *e)
@@ -2533,124 +2597,144 @@ static lv_obj_t *map_label(lv_obj_t *parent, const char *txt, const lv_font_t *f
     return l;
 }
 
-static lv_obj_t *map_card(lv_obj_t *page, int x, int y, int w, int h)
+/* Inflate the zlib-compressed floor plan once into a PSRAM RGB565 buffer. */
+static bool map_load_floorplan(void)
 {
-    lv_obj_t *c = lv_obj_create(page);
-    lv_obj_set_size(c, w, h);
-    lv_obj_set_pos(c, x, y);
-    style_card(c);
-    return c;
+    if (s_map_px) return true;
+    s_map_px = (uint8_t *)heap_caps_malloc(FLOORPLAN_MAP_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_map_px) {
+        ESP_LOGE(TAG, "floor plan: no PSRAM for %d bytes", FLOORPLAN_MAP_BYTES);
+        return false;
+    }
+    int64_t t0 = esp_timer_get_time();
+    /* The ROM tinfl_decompress_mem_to_mem() keeps an ~11 KB tinfl_decompressor on the
+     * caller's stack, which overflows the 8 KB main task stack. Keep the state on the heap. */
+    size_t n = 0;
+    tinfl_decompressor *dec = (tinfl_decompressor *)heap_caps_malloc(sizeof(tinfl_decompressor),
+                                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (dec) {
+        tinfl_init(dec);
+        size_t in_len = floorplan_map_zlib_len;
+        size_t out_len = FLOORPLAN_MAP_BYTES;
+        tinfl_status st = tinfl_decompress(dec, floorplan_map_zlib, &in_len,
+                                          s_map_px, s_map_px, &out_len,
+                                          TINFL_FLAG_PARSE_ZLIB_HEADER |
+                                          TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        if (st == TINFL_STATUS_DONE) n = out_len;
+        heap_caps_free(dec);
+    }
+    if (n != FLOORPLAN_MAP_BYTES) {
+        ESP_LOGE(TAG, "floor plan: inflate failed (%u)", (unsigned)n);
+        heap_caps_free(s_map_px);
+        s_map_px = NULL;
+        return false;
+    }
+    ESP_LOGI(TAG, "floor plan: %u B zlib -> %u B RGB565 in %u us",
+             (unsigned)floorplan_map_zlib_len, (unsigned)n, (unsigned)(esp_timer_get_time() - t0));
+    memset(&s_map_img_dsc, 0, sizeof(s_map_img_dsc));
+    s_map_img_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    s_map_img_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    s_map_img_dsc.header.w = FLOORPLAN_MAP_W;
+    s_map_img_dsc.header.h = FLOORPLAN_MAP_H;
+    s_map_img_dsc.header.stride = FLOORPLAN_MAP_W * 2;
+    s_map_img_dsc.data_size = FLOORPLAN_MAP_BYTES;
+    s_map_img_dsc.data = s_map_px;
+    return true;
 }
 
-static lv_obj_t *map_dot(lv_obj_t *parent, uint32_t col, int x, int y, int d)
+static lv_obj_t *map_ring_create(lv_obj_t *page)
 {
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_set_size(o, d, d);
-    lv_obj_set_pos(o, x, y);
+    lv_obj_t *o = lv_obj_create(page);
+    lv_obj_set_size(o, MAP_RING_MIN, MAP_RING_MIN);
     lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(o, lv_color_hex(col), 0);
-    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(o, 0, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(o, 2, 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(MAP_CAL_COL), 0);
+    lv_obj_set_style_border_opa(o, LV_OPA_TRANSP, 0);
     lv_obj_set_style_pad_all(o, 0, 0);
     lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(o, MAP_KORVO_X - MAP_RING_MIN / 2, MAP_KORVO_Y - MAP_RING_MIN / 2);
     return o;
+}
+
+/* v: 0..1000 progress of one pulse. Ring grows from the Korvo-1 centre and fades out. */
+static void map_ring_exec(void *var, int32_t v)
+{
+    lv_obj_t *o = (lv_obj_t *)var;
+    if (s_page != LULU_PAGE_MAP) return;          /* animate only while the map is shown */
+    int d = MAP_RING_MIN + (MAP_RING_MAX - MAP_RING_MIN) * v / 1000;
+    lv_obj_set_size(o, d, d);
+    lv_obj_set_pos(o, MAP_KORVO_X - d / 2, MAP_KORVO_Y - d / 2);
+    lv_opa_t opa = (lv_opa_t)(200 - 190 * v / 1000);
+    if (s_map_ring_speed == 0) opa = (lv_opa_t)(opa / 2);
+    lv_obj_set_style_border_opa(o, opa, 0);
+}
+
+static void map_ring_start(lv_obj_t *o, uint32_t delay_ms)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, map_ring_exec);
+    lv_anim_set_values(&a, 0, 1000);
+    lv_anim_set_duration(&a, 2400);
+    lv_anim_set_delay(&a, delay_ms);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
 }
 
 static void build_map(lv_obj_t *page)
 {
-    map_label(page, "书房 · 实时感知", lulu_font_24, COL_TITLE, 24, 18);
-    map_label(page, "Korvo-1 · Wi-Fi CSI 单节点", lulu_font_14, COL_MUTED, 236, 28);
-    lv_obj_t *back = make_pill_btn(page, "返回", COL_ACCENT, 0xFFFFFF, 140, HIT_H, on_to_home, NULL);
-    lv_obj_set_pos(back, 636, 8);
+    lv_obj_set_style_pad_all(page, 0, 0);
+    lv_obj_clear_flag(page, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* ---- Live motion waveform (last 30 s, 2 Hz) ---- */
-    lv_obj_t *wc = map_card(page, 20, 70, 532, 252);
-    map_label(wc, "活动波形", lulu_font_18, COL_TITLE, 0, 0);
-    map_label(wc, "近 30 秒 · 每秒 2 次", lulu_font_14, COL_MUTED, 82, 4);
-    s_map_wave_now = map_label(wc, "当前 --", lulu_font_14, COL_MUTED, 0, 4);
-    lv_obj_align(s_map_wave_now, LV_ALIGN_TOP_RIGHT, 0, 4);
-
-    /* Y axis labels: 100 / 50 / 0 */
-    map_label(wc, "100", lulu_font_14, COL_MUTED, 0, 34);
-    map_label(wc, "50", lulu_font_14, COL_MUTED, 8, 112);
-    map_label(wc, "0", lulu_font_14, COL_MUTED, 16, 190);
-
-    s_map_chart = lv_chart_create(wc);
-    lv_obj_set_size(s_map_chart, 466, 176);
-    lv_obj_set_pos(s_map_chart, 40, 36);
-    lv_chart_set_type(s_map_chart, LV_CHART_TYPE_LINE);
-    lv_chart_set_point_count(s_map_chart, LULU_CSI_WAVE_LEN);
-    lv_chart_set_axis_range(s_map_chart, LV_CHART_AXIS_PRIMARY_Y, 0, 100);
-    lv_chart_set_div_line_count(s_map_chart, 5, 7);
-    lv_obj_set_style_bg_opa(s_map_chart, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(s_map_chart, 0, 0);
-    lv_obj_set_style_pad_all(s_map_chart, 0, 0);
-    lv_obj_set_style_radius(s_map_chart, 0, 0);
-    lv_obj_set_style_line_color(s_map_chart, lv_color_hex(COL_BORDER), LV_PART_MAIN);
-    lv_obj_set_style_line_width(s_map_chart, 1, LV_PART_MAIN);
-    lv_obj_set_style_line_width(s_map_chart, 3, LV_PART_ITEMS);
-    lv_obj_set_style_line_rounded(s_map_chart, true, LV_PART_ITEMS);
-    lv_obj_set_style_width(s_map_chart, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_height(s_map_chart, 0, LV_PART_INDICATOR);
-    lv_obj_clear_flag(s_map_chart, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_clear_flag(s_map_chart, LV_OBJ_FLAG_SCROLLABLE);
-    s_map_series = lv_chart_add_series(s_map_chart, lv_color_hex(MAP_WAVE_COL), LV_CHART_AXIS_PRIMARY_Y);
-    lv_chart_set_all_values(s_map_chart, s_map_series, LV_CHART_POINT_NONE);
-
-    map_label(wc, "-30 秒", lulu_font_14, COL_MUTED, 40, 216);
-    lv_obj_t *mid = map_label(wc, "-15 秒", lulu_font_14, COL_MUTED, 0, 216);
-    lv_obj_set_pos(mid, 40 + 233 - 22, 216);
-    lv_obj_t *now = map_label(wc, "现在", lulu_font_14, COL_MUTED, 0, 216);
-    lv_obj_align(now, LV_ALIGN_TOP_RIGHT, 0, 216);
-
-    /* ---- Recent occupancy timeline ---- */
-    lv_obj_t *tc = map_card(page, 20, 334, 532, 126);
-    map_label(tc, "最近状态", lulu_font_18, COL_TITLE, 0, 0);
-    map_label(tc, "每格 30 秒 · 近 15 分钟", lulu_font_14, COL_MUTED, 82, 4);
-
-    const int tl_w = 508;
-    const int cap_w = (tl_w - (LULU_CSI_TIMELINE_LEN - 1) * MAP_TL_GAP) / LULU_CSI_TIMELINE_LEN;
-    const int used = cap_w * LULU_CSI_TIMELINE_LEN + (LULU_CSI_TIMELINE_LEN - 1) * MAP_TL_GAP;
-    const int x0 = (tl_w - used) / 2;
-    for (int i = 0; i < LULU_CSI_TIMELINE_LEN; i++) {
-        lv_obj_t *cap = lv_obj_create(tc);
-        lv_obj_set_size(cap, cap_w, 34);
-        lv_obj_set_pos(cap, x0 + i * (cap_w + MAP_TL_GAP), 34);
-        lv_obj_set_style_radius(cap, 5, 0);
-        lv_obj_set_style_bg_color(cap, lv_color_hex(MAP_NONE_COL), 0);
-        lv_obj_set_style_bg_opa(cap, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(cap, 0, 0);
-        lv_obj_set_style_pad_all(cap, 0, 0);
-        lv_obj_clear_flag(cap, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(cap, LV_OBJ_FLAG_CLICKABLE);
-        s_map_tl[i] = cap;
-        s_map_tl_prev[i] = 0xFE;
-    }
-    map_label(tc, "-15 分钟", lulu_font_14, COL_MUTED, x0, 72);
-    lv_obj_t *tn = map_label(tc, "现在", lulu_font_14, COL_MUTED, 0, 72);
-    lv_obj_align(tn, LV_ALIGN_TOP_RIGHT, -(tl_w - used) / 2, 72);
-
-    /* legend */
-    static const struct { uint32_t col; const char *txt; int x; } legend[] = {
-        { MAP_EMPTY_COL, "无人", 250 },
-        { MAP_STILL_COL, "静坐", 318 },
-        { MAP_MOVE_COL,  "活动", 386 },
-        { MAP_CAL_COL,   "校准中", 454 },
-    };
-    for (int i = 0; i < 4; i++) {
-        map_dot(tc, legend[i].col, legend[i].x, 76, 12);
-        map_label(tc, legend[i].txt, lulu_font_14, COL_MUTED, legend[i].x + 16, 72);
+    /* ---- Base: detailed floor plan, full 800x480 ---- */
+    if (map_load_floorplan()) {
+        s_map_img = lv_image_create(page);
+        lv_image_set_src(s_map_img, &s_map_img_dsc);
+        lv_obj_set_pos(s_map_img, 0, 0);
+        lv_obj_clear_flag(s_map_img, LV_OBJ_FLAG_CLICKABLE);
     }
 
-    /* ---- Right: live status ---- */
-    lv_obj_t *det = map_card(page, 564, 70, 216, 390);
-    map_label(det, "书房", lulu_font_24, COL_TITLE, 0, 0);
-    map_label(det, "节点：Korvo-1", lulu_font_14, COL_MUTED, 0, 34);
+    /* ---- Live CSI pulse rings anchored on Korvo-1 (right side of the study desk) ---- */
+    for (int i = 0; i < MAP_RING_N; i++) {
+        s_map_ring[i] = map_ring_create(page);
+        map_ring_start(s_map_ring[i], (uint32_t)i * 800);
+    }
+    s_map_core = lv_obj_create(page);
+    lv_obj_set_size(s_map_core, 12, 12);
+    lv_obj_set_pos(s_map_core, MAP_KORVO_X - 6, MAP_KORVO_Y - 6);
+    lv_obj_set_style_radius(s_map_core, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_map_core, lv_color_hex(MAP_CAL_COL), 0);
+    lv_obj_set_style_bg_opa(s_map_core, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(s_map_core, 2, 0);
+    lv_obj_set_style_border_color(s_map_core, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_pad_all(s_map_core, 0, 0);
+    lv_obj_clear_flag(s_map_core, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(s_map_core, LV_OBJ_FLAG_CLICKABLE);
 
-    s_map_d_badge = lv_obj_create(det);
-    lv_obj_set_size(s_map_d_badge, 192, 50);
-    lv_obj_set_pos(s_map_d_badge, 0, 60);
+    /* ---- 返回: in the empty gap between the study and living-room panels ---- */
+    lv_obj_t *back = make_pill_btn(page, "返回", COL_ACCENT, 0xFFFFFF, 72, 36, on_to_home, NULL);
+    lv_obj_set_pos(back, 318, 6);
+
+    /* ---- Compact live status strip over the study's bottom margin ---- */
+    lv_obj_t *bar = lv_obj_create(page);
+    lv_obj_set_size(bar, 318, 54);
+    lv_obj_set_pos(bar, 12, 418);
+    lv_obj_set_style_radius(bar, 14, 0);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(0xFFFCF6), 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_90, 0);
+    lv_obj_set_style_border_width(bar, 1, 0);
+    lv_obj_set_style_border_color(bar, lv_color_hex(COL_BORDER), 0);
+    lv_obj_set_style_pad_all(bar, 0, 0);
+    lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+
+    s_map_d_badge = lv_obj_create(bar);
+    lv_obj_set_size(s_map_d_badge, 76, 38);
+    lv_obj_set_pos(s_map_d_badge, 8, 8);
     lv_obj_set_style_radius(s_map_d_badge, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(s_map_d_badge, lv_color_hex(0xFBF1DA), 0);
     lv_obj_set_style_bg_opa(s_map_d_badge, LV_OPA_COVER, 0);
@@ -2660,74 +2744,33 @@ static void build_map(lv_obj_t *page)
     lv_obj_clear_flag(s_map_d_badge, LV_OBJ_FLAG_CLICKABLE);
     s_map_d_badge_lbl = lv_label_create(s_map_d_badge);
     lv_label_set_text(s_map_d_badge_lbl, "校准中");
-    lv_obj_set_style_text_font(s_map_d_badge_lbl, lulu_font_24, 0);
+    lv_obj_set_style_text_font(s_map_d_badge_lbl, lulu_font_18, 0);
     lv_obj_set_style_text_color(s_map_d_badge_lbl, lv_color_hex(0xB0842A), 0);
     lv_obj_center(s_map_d_badge_lbl);
 
-    map_label(det, "活动强度", lulu_font_14, COL_MUTED, 0, 122);
-    s_map_d_score = map_label(det, "--", lulu_font_24, COL_TITLE, 0, 140);
-    map_label(det, "/ 100", lulu_font_14, COL_MUTED, 64, 150);
-    s_map_d_bar = lv_bar_create(det);
-    lv_obj_set_size(s_map_d_bar, 192, 12);
-    lv_obj_set_pos(s_map_d_bar, 0, 176);
-    lv_bar_set_range(s_map_d_bar, 0, 100);
-    lv_bar_set_value(s_map_d_bar, 0, LV_ANIM_OFF);
-    lv_obj_set_style_radius(s_map_d_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-    lv_obj_set_style_radius(s_map_d_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s_map_d_bar, lv_color_hex(COL_PILL_GRAY), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_map_d_bar, lv_color_hex(MAP_WAVE_COL), LV_PART_INDICATOR);
+    s_map_d_score = map_label(bar, "强度 --", lulu_font_14, COL_TITLE, 92, 7);
+    s_map_d_rssi = map_label(bar, "RSSI -- dBm", lulu_font_14, COL_TEXT, 92, 29);
+    s_map_d_rate = map_label(bar, "CSI -- pkt/s", lulu_font_14, COL_TEXT, 176, 29);
 
-    s_map_d_rssi = map_label(det, "RSSI  -- dBm", lulu_font_18, COL_TEXT, 0, 204);
-    s_map_d_rate = map_label(det, "CSI 包率  -- pkt/s", lulu_font_18, COL_TEXT, 0, 236);
-    s_map_d_hint = map_label(det, "", lulu_font_14, COL_MUTED, 0, 272);
-    lv_label_set_long_mode(s_map_d_hint, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(s_map_d_hint, 192);
-
-    s_map_btn_recal = make_pill_btn(det, "重新校准", COL_PILL_SOFT, COL_TITLE, 192, 46, on_map_recal, NULL);
-    lv_obj_set_pos(s_map_btn_recal, 0, 318);
+    s_map_btn_recal = make_pill_btn(bar, "重新校准", COL_PILL_SOFT, COL_TITLE, 76, 38, on_map_recal, NULL);
+    lv_obj_set_pos(s_map_btn_recal, 234, 8);
 
     refresh_map_page();
 }
 
 static void refresh_map_page(void)
 {
-    if (!s_map_chart || !s_map_d_badge_lbl) return;
+    if (!s_map_d_badge_lbl) return;
     lulu_csi_snapshot_t cs;
     lulu_csi_get(&cs);
-    static lulu_csi_history_t hist;
-    lulu_csi_get_history(&hist);
     bool live = cs.enabled && cs.active;
     lulu_csi_state_t st = cs.state;
     bool scored = live && st != LULU_CSI_CALIBRATING;
-    char buf[64];
+    char buf[48];
 
-    /* Waveform: newest sample at the right edge, older ones scroll left. */
-    int n = hist.wave_count;
-    for (int i = 0; i < LULU_CSI_WAVE_LEN; i++) {
-        int src = i - (LULU_CSI_WAVE_LEN - n);
-        int32_t v = (src >= 0 && src < n) ? hist.wave[src] : LV_CHART_POINT_NONE;
-        lv_chart_set_series_value_by_id(s_map_chart, s_map_series, (uint32_t)i, v);
-    }
-    lv_chart_refresh(s_map_chart);
-    if (scored) snprintf(buf, sizeof(buf), "当前 %d", cs.motion_score);
-    else snprintf(buf, sizeof(buf), "当前 --");
-    set_label_if_changed(s_map_wave_now, buf);
-
-    /* Timeline: right-align so the bucket in progress sits at the right. */
-    int cnt = 0;
-    while (cnt < LULU_CSI_TIMELINE_LEN && hist.timeline[cnt] != LULU_CSI_TL_NONE) cnt++;
-    for (int i = 0; i < LULU_CSI_TIMELINE_LEN; i++) {
-        int src = i - (LULU_CSI_TIMELINE_LEN - cnt);
-        uint8_t v = (src >= 0 && src < cnt) ? hist.timeline[src] : (uint8_t)LULU_CSI_TL_NONE;
-        if (s_map_tl_prev[i] != v) {
-            s_map_tl_prev[i] = v;
-            lv_obj_set_style_bg_color(s_map_tl[i], lv_color_hex(map_tl_color(v)), 0);
-        }
-    }
-
-    /* Status card */
+    /* Status badge */
     if (!cs.enabled) {
-        set_label_if_changed(s_map_d_badge_lbl, "CSI 未启用");
+        set_label_if_changed(s_map_d_badge_lbl, "未启用");
         set_text_color_if_changed(s_map_d_badge_lbl, COL_MUTED);
         set_bg_color_if_changed(s_map_d_badge, 0xF1E8DA);
     } else if (!live) {
@@ -2739,20 +2782,45 @@ static void refresh_map_page(void)
         set_text_color_if_changed(s_map_d_badge_lbl, map_state_color(st));
         set_bg_color_if_changed(s_map_d_badge, map_state_tint(st));
     }
-    int score = scored ? cs.motion_score : 0;
-    if (scored) snprintf(buf, sizeof(buf), "%d", score);
-    else snprintf(buf, sizeof(buf), "--");
+    if (scored) snprintf(buf, sizeof(buf), "强度 %d/100", cs.motion_score);
+    else snprintf(buf, sizeof(buf), "强度 --");
     set_label_if_changed(s_map_d_score, buf);
-    if (lv_bar_get_value(s_map_d_bar) != score) lv_bar_set_value(s_map_d_bar, score, LV_ANIM_OFF);
-    if (cs.rssi != 0) snprintf(buf, sizeof(buf), "RSSI  %d dBm", cs.rssi);
-    else snprintf(buf, sizeof(buf), "RSSI  -- dBm");
+    if (cs.rssi != 0) snprintf(buf, sizeof(buf), "RSSI %d dBm", cs.rssi);
+    else snprintf(buf, sizeof(buf), "RSSI -- dBm");
     set_label_if_changed(s_map_d_rssi, buf);
-    snprintf(buf, sizeof(buf), "CSI 包率  %.0f pkt/s", cs.pkt_rate);
+    snprintf(buf, sizeof(buf), "CSI %.0f pkt/s", cs.pkt_rate);
     set_label_if_changed(s_map_d_rate, buf);
-    set_label_if_changed(s_map_d_hint, !cs.enabled ? "Wi-Fi CSI 未启用。"
-                         : !live ? "正在等待 Wi-Fi 信号…"
-                         : st == LULU_CSI_CALIBRATING ? "正在学习安静基线（约 8 秒），请保持书房稳定。"
-                         : "感知范围以路由器到 Korvo-1 之间的区域为主。");
+
+    /* Pulse rings follow the live state: colour, and pace by motion intensity. */
+    uint32_t col = MAP_EMPTY_COL;
+    int speed = 0;
+    if (live) {
+        switch (st) {
+        case LULU_CSI_MOVING: col = MAP_MOVE_COL; break;
+        case LULU_CSI_STILL:  col = MAP_STILL_COL; break;
+        case LULU_CSI_EMPTY:  col = 0xB9AE9E; break;
+        default:              col = MAP_CAL_COL; break;
+        }
+        speed = (st == LULU_CSI_MOVING) ? 2 : (st == LULU_CSI_STILL) ? 1 : 0;
+        if (st == LULU_CSI_MOVING && cs.motion_score < 60) speed = 1;
+    }
+    s_map_ring_speed = speed;
+    if (col != s_map_ring_col) {
+        s_map_ring_col = col;
+        for (int i = 0; i < MAP_RING_N; i++) {
+            if (s_map_ring[i]) lv_obj_set_style_border_color(s_map_ring[i], lv_color_hex(col), 0);
+        }
+        if (s_map_core) lv_obj_set_style_bg_color(s_map_core, lv_color_hex(col), 0);
+    }
+    uint32_t dur = (speed == 2) ? 1400 : (speed == 1) ? 2400 : 3600;
+    for (int i = 0; i < MAP_RING_N; i++) {
+        if (!s_map_ring[i]) continue;
+        lv_anim_t *a = lv_anim_get(s_map_ring[i], map_ring_exec);
+        if (a && a->duration != dur) {
+            lv_anim_set_duration(a, dur);
+            lv_anim_set_delay(a, (uint32_t)i * dur / MAP_RING_N);
+        }
+    }
 }
 
 static void build_diag(lv_obj_t *page)
@@ -2810,7 +2878,7 @@ static void refresh_history_page(void)
     buf[0] = '\0';
 
     if (s_tasks_n > 0) {
-        pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "后台任务\n");
+        pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "我想过的事\n");
         for (int i = s_tasks_n - 1; i >= 0 && pos + 900 < sizeof(buf); i--) {
             const task_view_t *t = &s_tasks[i];
             pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "\n【%s】%s\n",
@@ -2831,12 +2899,12 @@ static void refresh_history_page(void)
         }
     } else if (s_task_text[0]) {
         pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos,
-                                "【后台任务 · %s】%s\n",
+                                "【我想过的事 · %s】%s\n",
                                 lulu_task_status_str(s_task_st), s_task_text);
     }
 
     if (s_hist_count == 0 && pos == 0) {
-        set_label_if_changed(s_task_list_lbl, "还没有后台任务。聊完并交给 Soma Worker 的任务，结果会显示在这里。");
+        set_label_if_changed(s_task_list_lbl, "我还没有在想什么事情。聊完之后，我想过的结果会显示在这里。");
         return;
     }
     if (s_hist_count > 0 && pos + 32 < sizeof(buf)) {
@@ -2927,6 +2995,7 @@ static void refresh_settings(void)
         set_label_if_changed(s_btn_spk_lbl, spk ? "扬声器：已开" : "扬声器：已静音");
         lv_obj_set_style_bg_color(s_btn_spk, lv_color_hex(spk ? COL_LISTEN : 0x6E6A94), 0);
     }
+    refresh_announce_btns();
     if (s_ws.state == LULU_WS_PAIRING) {
         char p[48];
         snprintf(p, sizeof(p), "配对码：%s", s_ws.pair_code);
@@ -3050,9 +3119,11 @@ static void ui_timer_cb(lv_timer_t *t)
         } else if (!strcmp(act, "mute_speaker")) {
             lulu_audio_set_speaker_enabled(false);
             lulu_config_set_speaker_enabled(false);
+            notify_audio_settings();
         } else if (!strcmp(act, "unmute_speaker")) {
             lulu_audio_set_speaker_enabled(true);
             lulu_config_set_speaker_enabled(true);
+            notify_audio_settings();
         } else if (!strcmp(act, "open_page")) {
             if (!strcmp(pg, "companion")) show_page(LULU_PAGE_COMPANION);
             else if (!strcmp(pg, "history")) show_page(LULU_PAGE_TASKS);
@@ -3064,6 +3135,8 @@ static void ui_timer_cb(lv_timer_t *t)
 
     /* Keep speaking animation synced to actual speaker playback, with stuck-reply safety */
     bool playing_now = lulu_audio_is_speaking();
+    static bool s_idle_announce_anim;
+    static char_state_t s_idle_announce_prev = CHAR_IDLE;
     if (s_in_call && !s_muted && playing_now &&
         (s_call == LULU_CALL_LISTENING || s_call == LULU_CALL_RESPONDING)) {
         s_char_st = CHAR_REPLY;
@@ -3081,7 +3154,20 @@ static void ui_timer_cb(lv_timer_t *t)
                 s_reply_idle_ticks = 0;
             }
         }
+    } else if (!s_in_call && playing_now && lulu_audio_get_speaker_enabled()) {
+        /* Idle announcement: speak along even though no call is active */
+        if (!s_idle_announce_anim) {
+            s_idle_announce_prev = (s_char_st == CHAR_REPLY) ? CHAR_IDLE : s_char_st;
+            s_idle_announce_anim = true;
+        }
+        s_char_st = CHAR_REPLY;
+        s_reply_idle_ticks = 0;
+    } else if (!s_in_call && s_idle_announce_anim) {
+        s_idle_announce_anim = false;
+        if (s_char_st == CHAR_REPLY) s_char_st = s_idle_announce_prev;
+        s_reply_idle_ticks = 0;
     } else {
+        if (s_in_call) s_idle_announce_anim = false;
         s_reply_idle_ticks = 0;
     }
 
@@ -3212,6 +3298,7 @@ void lulu_ui_on_msg(const lulu_msg_t *msg)
         lulu_audio_set_playing(s_call == LULU_CALL_RESPONDING);
         notify_camera_state(); /* sync UI camera toggle to gateway after reconnect */
         notify_dnd_state();    /* sync do-not-disturb so gateway does not forget 勿扰 after reconnect */
+        notify_audio_settings(); /* sync 主动开口 mode, speaker and volume after reconnect */
         break;
     }
     case LULU_MSG_UI_STATE:
@@ -3345,8 +3432,10 @@ void lulu_ui_on_button(int bsp_btn_id, bool long_press)
         if (v < 0) v = 0;
         if (v > 100) v = 100;
         lulu_config_set_volume((uint8_t)v);
+        lulu_audio_set_volume((uint8_t)v);
         char *json = lulu_json_volume(v);
         if (json) { lulu_ws_send_text(json); free(json); }
+        notify_audio_settings();
         break;
     }
     default:

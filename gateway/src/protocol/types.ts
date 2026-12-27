@@ -78,6 +78,8 @@ export interface VolumeMessage {
 export interface BargeInMessage {
   type: "barge_in";
   response_id?: string;
+  /** FNV-1a hash of the response the device interrupted (same value as the audio frame header). */
+  response_hash?: number;
   source?: "local_vad" | "server_vad" | "manual";
 }
 
@@ -102,6 +104,22 @@ export interface UiDndMessage {
   enabled: boolean;
 }
 
+export type AnnounceModeSetting = "off" | "results" | "auto";
+
+/** Settings > 音频 state reported by the device (on connect/reconnect and on change). */
+export interface UiAudioMessage {
+  type: "ui.audio";
+  announce_mode: AnnounceModeSetting;
+  speaker_enabled: boolean;
+  volume: number;
+}
+
+/** The user tapped the screen to stop an idle announcement. */
+export interface AnnounceStopMessage {
+  type: "announce.stop";
+  reason?: string;
+}
+
 export type { CsiStatusMessage } from "../map/home-map.js";
 import type { CsiStatusMessage } from "../map/home-map.js";
 
@@ -117,6 +135,8 @@ export type DeviceToGatewayMessage =
   | PongMessage
   | CameraStateMessage
   | UiDndMessage
+  | UiAudioMessage
+  | AnnounceStopMessage
   | CsiStatusMessage;
 
 // Gateway -> Device

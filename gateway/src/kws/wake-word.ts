@@ -35,6 +35,8 @@ export class WakeWordDetector extends EventEmitter<WakeWordEvents> {
   private stopped = false;
   private stdoutBuf = "";
   private lastWakeAt = 0;
+  private announcementGateUntil = 0;
+  private announcementGatePending = false;
 
   constructor(opts?: WakeWordDetectorOptions) {
     super();
@@ -153,6 +155,10 @@ export class WakeWordDetector extends EventEmitter<WakeWordEvents> {
       }
       if (obj.wake && obj.keyword) {
         const now = Date.now();
+        if (this.isAnnouncementGated(now)) {
+          this.log("ignored wake detected during announcement playback");
+          return;
+        }
         if (now - this.lastWakeAt < this.debounceMs) return;
         this.lastWakeAt = now;
         this.emit("wake", obj.keyword);
@@ -160,6 +166,36 @@ export class WakeWordDetector extends EventEmitter<WakeWordEvents> {
     } catch {
       this.log("worker output: " + line);
     }
+  }
+
+  /** Suppress wake detection while an announcement plays and shortly afterwards. */
+  gateForAnnouncement(durationMs: number, tailMs = 1500): void {
+    const until = Date.now() + Math.max(0, durationMs) + tailMs;
+    this.announcementGateUntil = Math.max(this.announcementGateUntil, until);
+    this.announcementGatePending = true;
+  }
+
+  /** Playback was cancelled: keep only the short echo tail. */
+  endAnnouncementGate(tailMs = 1500): void {
+    if (!this.announcementGatePending && this.announcementGateUntil === 0) return;
+    this.announcementGateUntil = Date.now() + tailMs;
+    this.announcementGatePending = true;
+  }
+
+  isAnnouncementGated(now = Date.now()): boolean {
+    return now < this.announcementGateUntil;
+  }
+
+  /** Feed idle microphone audio, dropping it during announcements and flushing state afterwards. */
+  feedIdlePcm16k(pcm: Buffer): void {
+    if (this.isAnnouncementGated()) return;
+    if (this.announcementGatePending) {
+      this.announcementGatePending = false;
+      this.announcementGateUntil = 0;
+      // 1 second of 16 kHz mono PCM16 closes any partial utterance in the detector.
+      this.feedPcm16k(Buffer.alloc(16000 * 2));
+    }
+    this.feedPcm16k(pcm);
   }
 
   feedPcm16k(pcm: Buffer): void {

@@ -8,6 +8,8 @@ import { describeImage, saveSnapshotJpeg, SNAPSHOT_DIR } from "../vision/snapsho
 import {
   PROTOCOL_VERSION,
   type CallState,
+  type TaskStatus,
+  type DeviceCapabilities,
   type DeviceToGatewayMessage,
   type GatewayToDeviceMessage,
   type UiSessionMessage,
@@ -28,14 +30,22 @@ import { moodFromTone } from "../protocol/mood.js";
 import { MdnsAdvertiser } from "../mdns/advertiser.js";
 import { WakeWordDetector } from "../kws/wake-word.js";
 import { generateChimePcm24k } from "../audio/chime.js";
-import { LiveQwenRealtimeClient, type IQwenRealtimeClient, type QwenToolCall } from "../qwen/client.js";
+import { LiveQwenRealtimeClient, synthesizeOneShot, type IQwenRealtimeClient, type QwenToolCall } from "../qwen/client.js";
+import { ANNOUNCE_KWS_TAIL_MS, Announcer, type AnnouncerDeps } from "../audio/announcer.js";
+import type { StructuredPresence } from "../proactive/sensors/index.js";
 import { MockQwenRealtimeClient } from "../qwen/mock-client.js";
 import { WorkerRunner } from "../worker/runner.js";
+import {
+  DISPATCH_SPOKEN,
+  PERSONA_SPEAK_HINT,
+  humanizeMechanicsText,
+  spokenTaskStatus
+} from "../qwen/persona.js";
 import { MemoryHub } from "../memory/hub.js";
 import { MemoryLlm } from "../memory/llm.js";
-import { ProactiveEngine } from "../proactive/engine.js";
+import { inQuietHours, ProactiveEngine } from "../proactive/engine.js";
 import { Heartbeat } from "../proactive/heartbeat.js";
-import { cleanupSensorTemp, PresenceSensors } from "../proactive/sensors/index.js";
+import { cleanupSensorTemp, combinePresence, PresenceSensors } from "../proactive/sensors/index.js";
 import { parsePresenceAnswer, PRESENCE_VISION_QUESTION } from "../proactive/presence.js";
 
 export interface GatewayServerDeps {
@@ -45,7 +55,13 @@ export interface GatewayServerDeps {
   log?: (msg: string) => void;
   /** Test override for the memory LLM (e.g. a mock responder). */
   memoryLlm?: MemoryLlm;
+  /** Test overrides for one-shot announcements. */
+  announceSynthesize?: AnnouncerDeps["synthesize"];
+  announcePresence?: () => Promise<StructuredPresence>;
+  announceNow?: () => Date;
 }
+
+const BARGE_IN_COOLDOWN_MS = 1000;
 
 export class GatewayServer {
   private readonly config: GatewayConfig;
@@ -63,6 +79,7 @@ export class GatewayServer {
   private deviceWs: WebSocket | null = null;
   private deviceId: string | null = null;
   private devicePaired = false;
+  private deviceCapabilities: DeviceCapabilities | null = null;
   private moodClockTimer: NodeJS.Timeout | null = null;
   private sessionId = "sess_" + crypto.randomBytes(6).toString("hex");
   private pairingCode = String(crypto.randomInt(100000, 999999));
@@ -103,6 +120,10 @@ export class GatewayServer {
   private qwenEnsureInFlight = false;
   private qwenLastEnsureAt = 0;
   private activeResponseId: string | null = null;
+  private lastResponseId: string | null = null;
+  private lastResponseDone = false;
+  private lastBargeInAt = 0;
+  private lastBargeInHash = 0;
   private flushedResponseIds = new Set<string>();
   private pendingResultAnnouncements: Array<{ taskId: string; summary: string }> = [];
 
@@ -113,6 +134,9 @@ export class GatewayServer {
   private readonly recordedWorkerResults = new Set<string>();
   private proactive: ProactiveEngine | null = null;
   private heartbeat: Heartbeat | null = null;
+  private readonly announcer: Announcer;
+  private presenceSensors: PresenceSensors | null = null;
+  private readonly announcedWorkerKeys = new Set<string>();
   private assistantCaptionBuf = new Map<string, string>();
 
   private pendingVoiceGoodbye = false;
@@ -166,6 +190,44 @@ export class GatewayServer {
             voice: config.qwenVoice
           }));
 
+    this.announcer = new Announcer({
+      mode: config.announceMode ?? "auto",
+      statePath: path.join(config.configDir, "announce-state.json"),
+      synthesize:
+        deps?.announceSynthesize ??
+        (async (text, signal) => {
+          if (config.qwenMode === "mock") throw new Error("synthesis_unavailable_in_mock");
+          return synthesizeOneShot(text, {
+            url: config.qwenUrl,
+            apiKey: config.dashscopeApiKey,
+            model: config.qwenModel,
+            voice: config.qwenVoice,
+            signal
+          });
+        }),
+      getGates: () => ({
+        deviceConnected: this.deviceWs !== null,
+        devicePaired: this.devicePaired,
+        dnd: this.dndEnabled,
+        inCall: this.isCallActive(),
+        speakerEnabled: this.speakerEnabled && this.volumeLevel > 0
+      }),
+      getPresence: async () => {
+        if (this.deps?.announcePresence) return this.deps.announcePresence();
+        if (this.presenceSensors) return this.presenceSensors.readPresence();
+        return combinePresence(null, this.homeMap.presence(this.deviceWs !== null));
+      },
+      sendJson: (msg) => this.sendJson(msg),
+      sendBinary: (frame) => this.sendBinary(frame),
+      nextDownlinkSeq: () => ++this.downlinkSeq,
+      onPlaybackStart: (durationMs) => this.kws.gateForAnnouncement(durationMs, ANNOUNCE_KWS_TAIL_MS),
+      onPlaybackCancel: () => this.kws.endAnnouncementGate(ANNOUNCE_KWS_TAIL_MS),
+      quietHours: (now) =>
+        inQuietHours(now, config.heartbeatQuietStartHour ?? 23, config.heartbeatQuietEndHour ?? 7),
+      log: (m) => this.log(m),
+      now: deps?.announceNow
+    });
+
     this.mdns =
       deps?.mdns ??
       new MdnsAdvertiser({
@@ -187,6 +249,10 @@ export class GatewayServer {
       log: (m) => this.log("KWS: " + m)
     });
     this.kws.on("wake", (keyword) => {
+      if (this.kws.isAnnouncementGated()) {
+        this.log("Ignoring wake word during announcement playback");
+        return;
+      }
       this.kwsWakeCount += 1;
       this.log("Wake word detected: " + keyword + " (call=" + this.callState + " paired=" + this.devicePaired + " muted=" + this.muted + ")");
       if (!this.isCallActive() && this.devicePaired && !this.muted) {
@@ -264,8 +330,10 @@ export class GatewayServer {
             if (!this.cameraEnabled) return { ok: false, width: 0, height: 0, format: "", error: "camera_off" };
             return this.requestDeviceSnapshot({ keepCameraOn: true, timeoutMs: 6000 });
           },
-          log: (m) => this.log("Heartbeat sensors: " + m)
+          log: (m) => this.log("Heartbeat sensors: " + m),
+          getCsiPresence: () => this.homeMap.presence(this.deviceWs !== null)
         });
+        this.presenceSensors = sensors;
       }
       this.heartbeat = new Heartbeat({
         config: this.config,
@@ -276,10 +344,19 @@ export class GatewayServer {
           deviceConnected: this.deviceWs !== null,
           devicePaired: this.devicePaired,
           dnd: this.dndEnabled,
-          inCall: this.isCallActive()
+          inCall: this.isCallActive() || this.announcer.busy
         }),
         send: (msg) => this.sendJson(msg),
-        log: (m) => this.log("Heartbeat: " + m)
+        log: (m) => this.log("Heartbeat: " + m),
+        announce:
+          this.announcer.mode === "auto"
+            ? {
+                context: () => this.announcer.context(),
+                submit: (d) => {
+                  this.announcer.submit({ source: "heartbeat", ...d });
+                }
+              }
+            : undefined
       });
       this.heartbeat.start();
     } catch (err) {
@@ -321,6 +398,8 @@ export class GatewayServer {
             deviceConnected: this.deviceWs !== null,
             devicePaired: this.devicePaired,
             deviceId: this.deviceId,
+            deviceCapabilities: this.deviceCapabilities,
+            aec: this.deviceCapabilities?.aec ?? null,
             uplinkFrames: this.uplinkFrames,
             uplinkBytes: this.uplinkBytes,
             downlinkSeq: this.downlinkSeq,
@@ -342,7 +421,8 @@ export class GatewayServer {
             })(),
             heartbeat: this.heartbeat
               ? this.heartbeat.health()
-              : { enabled: this.config.heartbeatEnabled !== false, started: false }
+              : { enabled: this.config.heartbeatEnabled !== false, started: false },
+            announce: { ...this.announcer.health(), kwsGated: this.kws.isAnnouncementGated() }
           })
         );
         return;
@@ -514,6 +594,7 @@ export class GatewayServer {
   }
 
   async stop(): Promise<void> {
+    this.announcer.stop();
     this.proactive?.stop();
     this.heartbeat?.stop();
     this.memory?.stop();
@@ -833,6 +914,7 @@ export class GatewayServer {
       if (this.deviceWs !== ws) return;
       this.deviceWs = null;
       this.devicePaired = false;
+      this.announcer.cancelCurrent("disconnected");
       this.stopMoodClock();
       this.cameraEnabled = false;
       this.dndEnabled = false;
@@ -897,7 +979,7 @@ export class GatewayServer {
     if (this.muted) return;
     if (!this.isCallActive()) {
       if (this.devicePaired && this.kws.isReady()) {
-        this.kws.feedPcm16k(frame.payload);
+        this.kws.feedIdlePcm16k(frame.payload);
       }
       return;
     }
@@ -970,6 +1052,7 @@ export class GatewayServer {
         this.handlePairRequest(msg.code, msg.device_id);
         return;
       case "hello":
+        this.deviceCapabilities = msg.capabilities ?? null;
         this.handleHello(msg.device_id, msg.token);
         return;
     }
@@ -1005,8 +1088,9 @@ export class GatewayServer {
         this.volumeLevel = msg.level;
         break;
       case "barge_in":
-        this.log("Device barge_in source=" + (msg.source ?? "local_vad") + " call=" + this.callState + " downlinkSeq=" + this.downlinkSeq);
-        this.handleBargeIn(msg.response_id, msg.source ?? "local_vad");
+        this.log("Device barge_in source=" + (msg.source ?? "local_vad") + " call=" + this.callState + " downlinkSeq=" + this.downlinkSeq +
+          (msg.response_hash !== undefined ? " response_hash=" + (msg.response_hash >>> 0).toString(16) : ""));
+        this.handleBargeIn(msg.response_id, msg.source ?? "local_vad", msg.response_hash);
         break;
       case "camera.state":
         this.cameraEnabled = !!msg.enabled;
@@ -1015,6 +1099,23 @@ export class GatewayServer {
       case "ui.dnd":
         this.dndEnabled = !!msg.enabled;
         this.log("Device ui.dnd enabled=" + this.dndEnabled);
+        if (this.dndEnabled) this.announcer.cancelCurrent("dnd");
+        break;
+      case "ui.audio": {
+        this.speakerEnabled = !!msg.speaker_enabled;
+        this.volumeLevel = msg.volume;
+        this.announcer.setMode(msg.announce_mode);
+        this.log(
+          "Device ui.audio announce_mode=" + msg.announce_mode +
+            " speaker=" + (this.speakerEnabled ? "on" : "off") +
+            " volume=" + this.volumeLevel
+        );
+        if (!this.speakerEnabled || this.volumeLevel === 0) this.announcer.cancelCurrent("speaker_muted");
+        break;
+      }
+      case "announce.stop":
+        this.log("Device announce.stop reason=" + (msg.reason ?? "tap") + " busy=" + this.announcer.busy);
+        if (this.announcer.busy) this.announcer.cancelCurrent("device_tap");
         break;
     }
   }
@@ -1160,6 +1261,8 @@ export class GatewayServer {
 
   private async startCall(): Promise<void> {
     if (this.isCallActive()) return;
+    // A real conversation always takes priority over a one-shot announcement.
+    this.announcer.cancelForCall();
     this.callStartedAt = Date.now();
     this.heardCount = 0;
     this.callTaskCount = 0;
@@ -1197,10 +1300,12 @@ export class GatewayServer {
     this.pendingVoiceGoodbye = false;
     this.goodbyeResponseBytes = 0;
     this.activeResponseId = null;
+    const unspokenResults = this.pendingResultAnnouncements;
     this.pendingResultAnnouncements = [];
     this.qwen.disconnect();
     if (this.memory?.enabled) this.memory.ingestor.endCall();
     this.heartbeat?.noteInteraction("call_end");
+    this.announcer.noteCallEnded();
 
     const durationSec = this.callStartedAt
       ? Math.max(0, Math.round((Date.now() - this.callStartedAt) / 1000))
@@ -1214,21 +1319,58 @@ export class GatewayServer {
     });
     // Per recommended default: in-flight Soma Worker tasks continue running after hangup!
     this.setCallState("ended", { phase: "ended", reason });
+    for (const pending of unspokenResults) {
+      this.announceIdleWorker(pending.taskId, pending.summary, "done");
+    }
   }
 
-  private handleBargeIn(responseId?: string, reason = "barge_in"): void {
-    const target = responseId ?? this.activeResponseId ?? undefined;
+  private handleBargeIn(responseId?: string, reason = "barge_in", responseHash?: number): void {
+    const now = Date.now();
+    const devHash = responseHash !== undefined ? responseHash >>> 0 : undefined;
+    // Duplicate suppression: the device already debounces, but repeated barge_in messages
+    // (retransmits, double detections) must not flush or cancel twice.
+    if (now - this.lastBargeInAt < BARGE_IN_COOLDOWN_MS) {
+      this.log("Ignoring duplicate barge_in within " + BARGE_IN_COOLDOWN_MS + "ms cooldown");
+      return;
+    }
+    if (devHash !== undefined && devHash !== 0 && devHash === this.lastBargeInHash) {
+      this.log("Ignoring barge_in for already interrupted response_hash=" + devHash.toString(16));
+      return;
+    }
+    let target = responseId ?? this.activeResponseId ?? undefined;
+    if (!target && devHash !== undefined && devHash !== 0 && this.lastResponseId &&
+        hashResponseId(this.lastResponseId) === devHash) {
+      // Generation already finished (responseDone) but the device is still playing it out.
+      target = this.lastResponseId;
+    }
+    const targetHash = target ? hashResponseId(target) : (devHash ?? 0);
+    if (!target && targetHash === 0) {
+      // Nothing is being spoken: never send a hash-0 audio.flush / response.cancel while idle.
+      this.log("Ignoring barge_in: no active response (call=" + this.callState + ")");
+      return;
+    }
+    if (target && this.flushedResponseIds.has(target) && this.activeResponseId !== target) {
+      this.log("Ignoring barge_in for already flushed response " + target);
+      return;
+    }
+    this.lastBargeInAt = now;
+    this.lastBargeInHash = targetHash;
     if (target) {
       this.flushedResponseIds.add(target);
     }
-    this.activeResponseId = null;
+    if (this.activeResponseId === target || !target) {
+      this.activeResponseId = null;
+    }
     this.sendJson({
       type: "audio.flush",
       response_id: target,
-      response_id_hash: hashResponseId(target),
+      response_id_hash: targetHash,
       reason
     });
-    this.qwen.cancelResponse(target);
+    if (!(target && this.lastResponseDone && target === this.lastResponseId)) {
+      // Model already finished generating: only the device playout needed flushing.
+      this.qwen.cancelResponse(target ?? undefined);
+    }
     if (this.isCallActive()) {
       this.setCallState("user_speaking", { phase: "barge_in" });
       this.resetIdleTimer();
@@ -1317,6 +1459,8 @@ export class GatewayServer {
     this.qwen.on("responseCreated", (responseId) => {
       if (!this.isCallActive()) return;
       this.activeResponseId = responseId;
+      this.lastResponseId = responseId;
+      this.lastResponseDone = false;
       this.responseTiming.set(responseId, {
         createdAt: Date.now(),
         chunks: 0,
@@ -1391,6 +1535,7 @@ export class GatewayServer {
         ? " audioChunks=" + timing.chunks + " audioFrames=" + timing.frames + " audioMs=" + Math.round((timing.bytes / 48000) * 1000) + " maxGapMs=" + timing.maxGapMs
         : "";
       this.log("Qwen responseDone " + responseId + " kind=" + kind + " downlinkSeq=" + this.downlinkSeq + timingSummary);
+      if (this.lastResponseId === responseId) this.lastResponseDone = true;
       const spoken = (this.assistantCaptionBuf.get(responseId) ?? "").trim();
       this.assistantCaptionBuf.delete(responseId);
       if (spoken && this.memory?.enabled) this.memory.ingestor.recordVoiceTurn("assistant", spoken);
@@ -1446,7 +1591,7 @@ export class GatewayServer {
     if (call.name === "dispatch_worker_task") {
       const taskText = String(args.task ?? "").trim();
       if (!taskText) {
-        this.qwen.sendToolOutput(call.callId, { ok: false, reason: "任务内容为空" });
+        this.qwen.sendToolOutput(call.callId, { ok: false, reason: "任务内容为空", spoken: "嗯？你想让我想什么呀？", hint: PERSONA_SPEAK_HINT });
         return;
       }
       this.callTaskCount += 1;
@@ -1455,7 +1600,8 @@ export class GatewayServer {
         ok: true,
         task_id: rec.taskId,
         status: rec.status,
-        spoken: "好的，我已经交给后台去处理了，有结果立刻告诉你。"
+        spoken: DISPATCH_SPOKEN,
+        hint: PERSONA_SPEAK_HINT
       });
       return;
     }
@@ -1467,7 +1613,7 @@ export class GatewayServer {
         this.qwen.sendToolOutput(call.callId, {
           ok: true,
           has_task: false,
-          spoken: "目前没有正在进行的后台任务。"
+          spoken: "我现在没有在想什么事情呀。"
         });
         return;
       }
@@ -1475,9 +1621,10 @@ export class GatewayServer {
         ok: true,
         task_id: rec.taskId,
         status: rec.status,
-        progress: rec.progress ?? "",
-        summary: rec.summary ?? "",
-        spoken: `任务 ${rec.taskId} 当前状态是 ${rec.status}${rec.progress ? "，" + rec.progress : ""}。`
+        progress: humanizeMechanicsText(rec.progress ?? ""),
+        summary: humanizeMechanicsText(rec.summary ?? ""),
+        spoken: spokenTaskStatus(rec.status, rec.summary),
+        hint: PERSONA_SPEAK_HINT
       });
       return;
     }
@@ -1487,7 +1634,8 @@ export class GatewayServer {
       const result = this.worker.cancel(id);
       this.qwen.sendToolOutput(call.callId, {
         ...result,
-        spoken: result.ok ? `好的，已经取消任务 ${result.taskId}。` : (result.reason ?? "没有可取消的任务。")
+        spoken: result.ok ? "好，那我先不想了。" : "我现在没有在想什么事情呀。",
+        hint: PERSONA_SPEAK_HINT
       });
       return;
     }
@@ -1641,6 +1789,9 @@ export class GatewayServer {
         task_id: rec.taskId,
         message
       });
+      if (!this.isCallActive()) {
+        this.announceIdleWorker(rec.taskId, message, "needs_user");
+      }
     });
 
     this.worker.on("result", (rec, summary) => {
@@ -1666,13 +1817,38 @@ export class GatewayServer {
         }
       }
 
-      if (!this.isCallActive() || !this.qwen.isConnected()) return;
+      if (!this.isCallActive() || !this.qwen.isConnected()) {
+        this.announceIdleWorker(rec.taskId, summary, rec.status);
+        return;
+      }
+      // The permission notice may already have queued this task before a call started.
+      if (this.announcedWorkerKeys.has(rec.taskId)) return;
 
       if (this.callState === "listening" && !this.activeResponseId) {
         this.qwen.injectBackgroundResult(rec.taskId, summary);
       } else {
         this.pendingResultAnnouncements.push({ taskId: rec.taskId, summary });
       }
+    });
+  }
+
+  /** Announce a requested worker result once, outside a conversation. */
+  private announceIdleWorker(taskId: string, summary: string, status: TaskStatus): void {
+    if (this.announcer.mode === "off") return;
+    const key = "worker:" + taskId;
+    const text = workerAnnouncementText(summary, status);
+    if (this.announcedWorkerKeys.has(taskId)) {
+      if (status === "needs_user") this.announcer.updatePending(key, text);
+      return;
+    }
+    this.announcedWorkerKeys.add(taskId);
+    this.announcer.submit({
+      source: "worker",
+      key,
+      text,
+      speak: true,
+      reason: status === "needs_user" ? "worker_needs_user" : "worker_result",
+      urgency: status === "needs_user" ? "high" : "normal"
     });
   }
 
@@ -1728,4 +1904,25 @@ export class GatewayServer {
       this.disconnectGraceTimer = null;
     }
   }
+}
+
+/** Short first-person readout for a worker result; full text remains on the task screen. */
+export function workerAnnouncementText(summary: string, status: TaskStatus): string {
+  let clean = humanizeMechanicsText(summary ?? "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[`*#_]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (status === "needs_user") return "这件事需要你在电脑上处理一下。";
+  if (!clean) clean = "我想好了。";
+  const chars = Array.from(clean);
+  if (chars.length > 45) {
+    const head = chars.slice(0, 45).join("");
+    const cut = Math.max(head.lastIndexOf("。"), head.lastIndexOf("！"), head.lastIndexOf("？"), head.lastIndexOf("；"));
+    clean = cut >= 8 ? head.slice(0, cut + 1) : head.replace(/[，,、\s]+$/u, "") + "。";
+  }
+  if (status === "done" && !/^(我想好了|刚查到了|我琢磨出来了|已经查好了|查好了)/.test(clean)) {
+    clean = "我想好了，" + clean;
+  }
+  return clean;
 }

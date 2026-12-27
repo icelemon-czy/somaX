@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { DISPATCH_SPOKEN, humanizeMechanicsText } from "./persona.js";
 import type { CaptionKind } from "../protocol/types.js";
 import { DOWNLINK_FRAME_BYTES } from "../protocol/audio-frame.js";
 import type { IQwenRealtimeClient, QwenClientEvents } from "./client.js";
@@ -98,13 +99,13 @@ export class MockQwenRealtimeClient
         ? output.spoken
         : output.ok === false
           ? `操作没有成功：${String(output.reason ?? "未知原因")}`
-          : `好的，已经交给后台处理了（${String(output.task_id ?? callId)}）。`;
+          : DISPATCH_SPOKEN;
     this.streamReply(msg, "chat");
   }
 
   injectBackgroundResult(taskId: string, summary: string): void {
     if (!this.connected) return;
-    this.streamReply(`后台任务 ${taskId} 有结果了：${summary}`, "result");
+    this.streamReply(taskId === "proactive" ? summary : `我想好了：${humanizeMechanicsText(summary)}`, "result");
   }
 
   private handleUtterance(text: string): void {

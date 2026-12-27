@@ -9,7 +9,9 @@ idf_component_register(
         "lulu_proto.c"
         "lulu_ws.c"
         "lulu_audio.c"
+        "lulu_aec.c"
         "lulu_ui.c"
+        "floorplan_map_img.c"
         "lulu_cam.c"
         "lulu_csi.c"
         "fonts/lulu_fonts.c"
@@ -30,6 +32,7 @@ idf_component_register(
         esp_netif
         freertos
         esp_ringbuf
+        esp-sr
         esp_http_client
 )
 

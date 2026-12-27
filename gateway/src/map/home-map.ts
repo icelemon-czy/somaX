@@ -41,7 +41,22 @@ interface RoomSlot {
 
 export const MAP_STALE_MS = 15000;
 
+export type PresenceVerdict = "present" | "likely_away" | "unknown";
+
+export interface CsiPresence {
+  verdict: PresenceVerdict;
+  samples: number;
+  presentSamples: number;
+  emptySamples: number;
+  recentStates: CsiState[];
+  summary: string;
+}
+
+export const CSI_PRESENCE_WINDOW_MS = 30_000;
+const CSI_PRESENCE_MAX_SAMPLES = 40;
+
 export class HomeMap {
+  private csiHistory: Array<{ at: number; state: CsiState }> = [];
   private rooms: RoomSlot[] = [
     { id: "study", name: "书房", node: "Korvo-1", last: null, lastAt: 0, reports: 0 },
     { id: "living", name: "客厅", node: null, last: null, lastAt: 0, reports: 0 },
@@ -61,6 +76,12 @@ export class HomeMap {
     room.last = msg;
     room.lastAt = now;
     room.reports++;
+    if (msg.roomId === "study" || node === "Korvo-1") {
+      this.csiHistory.push({ at: now, state: msg.active === false ? "calibrating" : msg.state });
+      this.csiHistory = this.csiHistory
+        .filter((s) => now - s.at <= CSI_PRESENCE_WINDOW_MS)
+        .slice(-CSI_PRESENCE_MAX_SAMPLES);
+    }
     this.totalReports++;
   }
 
@@ -68,6 +89,27 @@ export class HomeMap {
   assignNode(roomId: string, node: string): void {
     const room = this.rooms.find((r) => r.id === roomId);
     if (room) room.node = node;
+  }
+
+  /** Smoothed presence from recent Korvo-1 CSI samples; a single flickering sample cannot decide it. */
+  presence(deviceConnected = true, now = Date.now()): CsiPresence {
+    const recent = deviceConnected
+      ? this.csiHistory.filter((s) => now >= s.at && now - s.at <= CSI_PRESENCE_WINDOW_MS)
+      : [];
+    const latest = recent[recent.length - 1];
+    const valid = recent.filter((s) => s.state !== "calibrating");
+    const presentSamples = valid.filter((s) => s.state === "still" || s.state === "moving").length;
+    const emptySamples = valid.filter((s) => s.state === "empty").length;
+    let verdict: PresenceVerdict = "unknown";
+    if (latest && now - latest.at <= MAP_STALE_MS && valid.length >= 3) {
+      if (presentSamples / valid.length >= 0.7) verdict = "present";
+      else if (emptySamples / valid.length >= 0.7) verdict = "likely_away";
+    }
+    const recentStates = recent.slice(-10).map((s) => s.state);
+    const summary = valid.length
+      ? `CSI 最近 ${valid.length} 次：有人 ${presentSamples} 次，无人 ${emptySamples} 次，判断=${verdict}`
+      : "CSI：暂无有效数据，判断=unknown";
+    return { verdict, samples: valid.length, presentSamples, emptySamples, recentStates, summary };
   }
 
   snapshot(deviceConnected: boolean, now = Date.now()) {

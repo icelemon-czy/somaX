@@ -1,4 +1,5 @@
 #include "lulu_proto.h"
+#include "lulu_audio.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,7 +91,7 @@ char *lulu_json_hello(const char *fw_ver, const char *device_id, const char *tok
     cJSON *caps = cJSON_AddObjectToObject(o, "capabilities");
     cJSON_AddNumberToObject(caps, "screen_width", 800);
     cJSON_AddNumberToObject(caps, "screen_height", 480);
-    cJSON_AddBoolToObject(caps, "aec", false);
+    cJSON_AddBoolToObject(caps, "aec", lulu_audio_aec_active());
     cJSON_AddBoolToObject(caps, "local_vad", local_vad);
     cJSON_AddBoolToObject(caps, "speaker", speaker);
     return dup_json(o);
@@ -121,11 +122,12 @@ char *lulu_json_call_hangup(const char *reason)
     return dup_json(o);
 }
 
-char *lulu_json_barge_in(const char *response_id, const char *source)
+char *lulu_json_barge_in(const char *response_id, const char *source, uint32_t response_hash)
 {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "type", "barge_in");
     if (response_id) cJSON_AddStringToObject(o, "response_id", response_id);
+    if (response_hash) cJSON_AddNumberToObject(o, "response_hash", (double)response_hash);
     cJSON_AddStringToObject(o, "source", source ? source : "local_vad");
     return dup_json(o);
 }
@@ -191,6 +193,26 @@ char *lulu_json_ui_dnd(bool enabled)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "type", "ui.dnd");
     cJSON_AddBoolToObject(o, "enabled", enabled);
+    return dup_json(o);
+}
+
+char *lulu_json_ui_audio(const char *announce_mode, bool speaker_enabled, int volume)
+{
+    if (volume < 0) volume = 0;
+    if (volume > 100) volume = 100;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "type", "ui.audio");
+    cJSON_AddStringToObject(o, "announce_mode", announce_mode ? announce_mode : "auto");
+    cJSON_AddBoolToObject(o, "speaker_enabled", speaker_enabled);
+    cJSON_AddNumberToObject(o, "volume", volume);
+    return dup_json(o);
+}
+
+char *lulu_json_announce_stop(void)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "type", "announce.stop");
+    cJSON_AddStringToObject(o, "reason", "tap");
     return dup_json(o);
 }
 
