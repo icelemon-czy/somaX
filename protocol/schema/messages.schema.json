@@ -703,7 +703,8 @@
             "companion",
             "history",
             "settings",
-            "selftest"
+            "selftest",
+            "map"
           ]
         },
         "request_id": {

@@ -14,6 +14,7 @@ Soma 是放在桌面上的独立语音陪伴助手，运行在 ESP32-S31-Korvo-1
 | 通信层 | `protocol/` | 板子与 Mac 网关之间的局域网 WebSocket：JSON 消息和 14 字节帧头的 PCM16 音频帧。网关用 mDNS `_lulu._tcp` 广播，板子自动发现 |
 | Mac 网关 `lulu-gateway` | `gateway/` | 持有到百炼 Qwen 实时语音（`qwen-audio-3.0-realtime-plus`，音色 `longanqian`）的连接，转发音频，汇总状态、字幕和任务。网关里还有唤醒词检测（KWS）、摄像头视觉、**本地记忆中枢**和主动陪伴逻辑 |
 | 本地记忆中枢 | `gateway/src/memory/`，数据在 `~/.config/somax/memory/` | 记忆的唯一来源，透明的本地 Markdown。语音层不带记忆工具，由网关在会话开始时注入记忆 |
+| 技能系统 | `gateway/src/skills/`，配置在 `~/.config/somax/skills-policy.json` 和 `~/.config/somax/skills/` | 统一管理实时会话的工具：Soma 硬件热技能（含打开地图页）、Mac 电脑即时技能，以及只在说明里列出索引、经 `run_skill` 执行的思考冷技能。详见[技能系统](docs/02-gateway/技能系统.md) |
 | 后台 worker `somaxWorker` | `/Users/zhiyongchen/Projects/somaxWorker`（仓库外） | 独立的 Claude Project。需要动手的任务由网关用无头 `claude -p … --output-format stream-json --resume` 交给它 |
 
 简单说：板子负责听、说、显示；Mac 网关负责连接云端语音、记忆、唤醒词和任务调度；`somaxWorker` 负责后台干活。
@@ -25,7 +26,7 @@ Soma 是放在桌面上的独立语音陪伴助手，运行在 ESP32-S31-Korvo-1
 | 目录 | 内容 |
 | --- | --- |
 | [docs/01-device/](docs/01-device/) | 设备端：[硬件与外壳](docs/01-device/硬件与外壳.md)、[板上固件与音频](docs/01-device/板上固件与音频.md)、[板上界面与角色](docs/01-device/板上界面与角色.md) |
-| [docs/02-gateway/](docs/02-gateway/) | 主机端：[Mac 网关与云端对接](docs/02-gateway/Mac网关与云端对接.md)、[本地记忆中枢](docs/02-gateway/本地记忆中枢.md)（记忆、沉默视觉陪伴、勿扰、在场提醒、记忆跟进） |
+| [docs/02-gateway/](docs/02-gateway/) | 主机端：[Mac 网关与云端对接](docs/02-gateway/Mac网关与云端对接.md)、[本地记忆中枢](docs/02-gateway/本地记忆中枢.md)（记忆、沉默视觉陪伴、勿扰、在场提醒、记忆跟进）、[心跳机制与陪伴节奏](docs/02-gateway/心跳机制与陪伴节奏.md)、[技能系统](docs/02-gateway/技能系统.md)（硬件热技能、电脑即时技能、思考冷技能） |
 | [docs/03-protocol/](docs/03-protocol/) | 两端接口：[板与网关通信协议](docs/03-protocol/板与网关通信协议.md)；机器可读定义在 [protocol/](protocol/README.md) |
 | [docs/04-guides/](docs/04-guides/) | 开发指南：[Mac 连接 Korvo 说明](docs/04-guides/Mac连接Korvo说明.md)、[Mac 开发环境搭建](docs/04-guides/Mac开发环境搭建.md) |
 | [docs/05-decisions/](docs/05-decisions/) | 决策与规划：[查漏补缺与待决清单](docs/05-decisions/查漏补缺与待决清单.md)、[仓库规划](docs/05-decisions/仓库规划.md) |

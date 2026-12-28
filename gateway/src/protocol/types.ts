@@ -29,7 +29,7 @@ export type DeviceControlAction =
   | "mute_speaker"
   | "unmute_speaker"
   | "open_page";
-export type DevicePageName = "companion" | "history" | "settings" | "selftest";
+export type DevicePageName = "companion" | "history" | "settings" | "selftest" | "map";
 
 export interface DeviceCapabilities {
   screen_width?: number;

@@ -46,4 +46,5 @@ npm run dev
 - **唤醒词** `src/kws/`：调用 `scripts/kws-worker.py`，模型和关键词文件在 `~/.config/somax/kws-model/`。
 - **主动陪伴** `src/proactive/`：主动语音默认关闭；沉默视觉陪伴默认开启，只发屏幕气泡。
 - **视觉** `src/vision/`：处理板上拍照。
+- **技能系统** `src/skills/`：实时会话工具的注册表，包括硬件热技能（`control_device` 可打开地图页）、Mac 电脑即时技能（`mac_app`、`mac_media`、`mac_info`、`mac_screen`）和 `~/.config/somax/skills/<slug>/SKILL.md` 冷技能（经 `run_skill` 执行）。查看：`GET /api/skills`；热重载：`POST /api/skills/reload`。见 [docs/02-gateway/技能系统.md](../docs/02-gateway/技能系统.md)。
 - 健康检查：`GET http://127.0.0.1:8765/health`。

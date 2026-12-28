@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 import type { CaptionKind } from "../protocol/types.js";
 import { PERSONA_RESULT_HINT, humanizeMechanicsText } from "./persona.js";
+import { createDefaultSkillRegistry } from "../skills/registry.js";
+import type { QwenToolDefinition } from "../skills/types.js";
 
 export interface QwenToolCall {
   callId: string;
@@ -39,6 +41,8 @@ export interface IQwenRealtimeClient extends EventEmitter<QwenClientEvents> {
   setExtraInstructionsGetter?(fn: () => string): void;
   refreshSessionInstructions?(): void;
   getLastInstructions?(): string;
+  setToolsGetter?(fn: () => QwenToolDefinition[]): void;
+  getLastTools?(): QwenToolDefinition[];
 }
 
 export interface LiveQwenClientOptions {
@@ -49,6 +53,7 @@ export interface LiveQwenClientOptions {
   maxReconnectAttempts?: number;
   reconnectBaseDelayMs?: number;
   getExtraInstructions?: () => string;
+  getTools?: () => QwenToolDefinition[];
 }
 
 export const LULU_SYSTEM_INSTRUCTIONS = [
@@ -56,7 +61,7 @@ export const LULU_SYSTEM_INSTRUCTIONS = [
   "性格：你是住在桌上的卡通小伙伴 Soma，温和、友善、有点好奇，情绪稳定，不夸张表演，也不用客服腔或播音腔。平时像熟人聊天一样说话，一般一两句就够；对方说得少，你也说短一点。",
   "称呼：平时称呼对方用「你」；如果后面的记忆里写了对方希望的称呼，就用那个称呼。自称「我」，名字始终写作 Soma。",
   "语气：对方开心时跟着轻松一点；对方累了、烦了或担心时，语气放软、放慢，先回应感受再回答；对方提问时带着好奇认真回答。可以用「嗯」「好呀」「我在呢」这类自然的口头回应，但不要每句都加，也不要堆砌语气词。",
-  "日常闲聊直接回答；你可以直接控制本机硬件：当用户让你打开/关闭摄像头或询问相机状态时调用 control_camera；你能通过板载摄像头看到画面：当用户让你拍照、截图、看看这是什么、看看我/看看我长什么样/我长什么样子、描述我的样子、看看你面前有什么、你看到了什么、读一下镜头前的文字等需要视觉的请求时，必须调用 see_camera（即使相机预览是关着的也可以拍；不要只用 control_camera status 来回答外貌或画面问题），并把它返回的 description 用自然口语告诉用户；当用户让你调大/调小/设置音量、静音/打开扬声器，或切换主界面/聊天记录/设置/硬件自测页面时调用 control_device。",
+  "日常闲聊直接回答；你可以直接控制本机硬件：当用户让你打开/关闭摄像头或询问相机状态时调用 control_camera；你能通过板载摄像头看到画面：当用户让你拍照、截图、看看这是什么、看看我/看看我长什么样/我长什么样子、描述我的样子、看看你面前有什么、你看到了什么、读一下镜头前的文字等需要视觉的请求时，必须调用 see_camera（即使相机预览是关着的也可以拍；不要只用 control_camera status 来回答外貌或画面问题），并把它返回的 description 用自然口语告诉用户；当用户让你调大/调小/设置音量、静音/打开扬声器，或切换主界面/地图/聊天记录/设置/硬件自测页面时调用 control_device。",
   "当用户问天气、气温、下不下雨、现在几点/今天几号、新闻、网上资料、实时信息、事实查询，或让你查资料、读文件、分析日志、整理内容、做需要动手查一查的事情时，调用 dispatch_worker_task 工具，然后像你自己在想、自己在查一样，用第一人称简短回应，例如「让我想想」「我想一下」「稍等，我琢磨一下」「我帮你查一下，想到就告诉你」，并说想好了会告诉他；绝不要说“需要联网”“我无法联网”或让用户自己去查。",
   "拟人化规则：你始终是同一个人在思考和查找。对用户说话时，绝对不要提到「后台」「后台处理」「交给后台」「后台任务」「后台助手」「异步」「worker」「Worker」「系统」或任何分工机制，也不要念任务编号。结果回来时，用「我想好了」「刚查到了」「我琢磨出来了」这样的第一人称说法开头，不要说「后台任务完成了」。",
   "当用户问你想到哪了、查得怎么样了或进度如何时调用 get_task_status，回答时说「我还在想呢」「我还在查，稍等一下」；当用户说取消、别想了或别做了时调用 cancel_worker_task，回答时说「好，那我先不想了」。",
@@ -64,108 +69,7 @@ export const LULU_SYSTEM_INSTRUCTIONS = [
   "语音永远不批准任何敏感权限；若结果里说需要用户在电脑上处理，请口头提示用户去电脑上确认。"
 ].join("\n");
 
-export const LULU_QWEN_TOOLS = [
-  {
-    type: "function",
-    name: "dispatch_worker_task",
-    description: "当你需要先想一想、查一查才能回答时调用（天气、时间、新闻、网上资料、查资料、读文件、分析日志、整理内容等）。调用后立即返回，你可以继续和用户说话，结果稍后会告诉你。调用后对用户只说「让我想想」「我想一下」「稍等，我琢磨一下」「我帮你查一下」这类第一人称的话，不要提后台、异步、worker 或系统。",
-    parameters: {
-      type: "object",
-      properties: {
-        task: { type: "string", description: "清晰的任务描述（包含用户原话要点）" }
-      },
-      required: ["task"]
-    }
-  },
-  {
-    type: "function",
-    name: "get_task_status",
-    description: "看看你刚才在想、在查的事情进行到哪了。回答用户时用「我还在想呢」「我还在查，稍等一下」「我想好了」这类说法，不要提后台、worker 或任务编号。",
-    parameters: {
-      type: "object",
-      properties: {
-        task_id: { type: "string", description: "可选任务编号，不填则返回最新任务" }
-      }
-    }
-  },
-  {
-    type: "function",
-    name: "cancel_worker_task",
-    description: "用户说别做了、别想了或取消时，停下你正在想、正在查的那件事。回答时自然地说「好，那我先不想了」，不要提后台或 worker。",
-    parameters: {
-      type: "object",
-      properties: {
-        task_id: { type: "string", description: "可选任务编号，不填则取消当前正在进行的任务" }
-      }
-    }
-  },
-  {
-    type: "function",
-    name: "control_camera",
-    description: "直接控制 Korvo-1 开发板上的摄像头开关与实时画面预览，或查询当前摄像头开关状态。",
-    parameters: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["on", "off", "status"],
-          description: "on=打开摄像头并显示预览，off=关闭摄像头，status=查询当前是否开启"
-        }
-      },
-      required: ["action"]
-    }
-  },
-  {
-    type: "function",
-    name: "see_camera",
-    description: "用 Korvo-1 板载摄像头拍一张实时照片/截图，保存到 Mac 本地，并分析画面内容来回答用户的问题（例如「看看这是什么」「帮我拍张照」「你看到了什么」「截图看看」「我长什么样子」「看看我」）。相机预览关闭时也可以调用：板子会临时打开摄像头拍照。",
-    parameters: {
-      type: "object",
-      properties: {
-        question: { type: "string", description: "用户想从画面中知道什么，例如「这是什么」「桌上有几个杯子」；不填则描述画面" },
-        keep_camera_on: { type: "boolean", description: "拍照后是否保持摄像头预览开启；用户要求打开相机看画面时为 true" }
-      }
-    }
-  },
-  {
-    type: "function",
-    name: "control_device",
-    description: "直接控制 Korvo-1 开发板硬件功能：设置或增减音量、静音/开启扬声器、切换屏幕页面。",
-    parameters: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["set_volume", "volume_up", "volume_down", "mute_speaker", "unmute_speaker", "open_page"],
-          description: "要执行的硬件控制动作"
-        },
-        volume: {
-          type: "integer",
-          minimum: 0,
-          maximum: 100,
-          description: "仅在 action=set_volume 时使用，目标音量 0-100"
-        },
-        page: {
-          type: "string",
-          enum: ["companion", "history", "settings", "selftest"],
-          description: "仅在 action=open_page 时使用：companion=主页，history=聊天记录，settings=设置，selftest=硬件自测"
-        }
-      },
-      required: ["action"]
-    }
-  },
-  {
-    type: "function",
-    name: "end_conversation",
-    description: "当用户道别或表示结束本次语音聊天时调用，在简短告别播报完成后自动退回待机。",
-    parameters: {
-      type: "object",
-      properties: {
-        reason: { type: "string", description: "结束原因，例如 user_goodbye" }
-      }
-    }
-  }
-];
+export const LULU_QWEN_TOOLS: QwenToolDefinition[] = createDefaultSkillRegistry({ createPolicyIfMissing: false }).getQwenTools();
 
 export class LiveQwenRealtimeClient
   extends EventEmitter<QwenClientEvents>
@@ -177,6 +81,8 @@ export class LiveQwenRealtimeClient
   private readonly voice: string;
   private getExtraInstructions: (() => string) | null = null;
   private lastInstructions = "";
+  private getTools: (() => QwenToolDefinition[]) | null = null;
+  private lastTools: QwenToolDefinition[] = LULU_QWEN_TOOLS;
   private readonly maxReconnectAttempts: number;
   private readonly reconnectBaseDelayMs: number;
 
@@ -211,6 +117,8 @@ export class LiveQwenRealtimeClient
     this.voice = opts.voice;
     this.maxReconnectAttempts = opts.maxReconnectAttempts ?? 3;
     this.reconnectBaseDelayMs = opts.reconnectBaseDelayMs ?? 1000;
+    if (opts.getExtraInstructions) this.getExtraInstructions = opts.getExtraInstructions;
+    if (opts.getTools) this.getTools = opts.getTools;
   }
 
   isConnected(): boolean {
@@ -228,6 +136,14 @@ export class LiveQwenRealtimeClient
 
   getLastInstructions(): string {
     return this.lastInstructions;
+  }
+
+  setToolsGetter(fn: () => QwenToolDefinition[]): void {
+    this.getTools = fn;
+  }
+
+  getLastTools(): QwenToolDefinition[] {
+    return this.lastTools;
   }
 
 
@@ -496,7 +412,11 @@ export class LiveQwenRealtimeClient
           threshold: 0.5,
           silence_duration_ms: 600
         },
-        tools: LULU_QWEN_TOOLS,
+        tools: (() => {
+          const t = this.getTools?.() ?? LULU_QWEN_TOOLS;
+          this.lastTools = t;
+          return t;
+        })(),
         tool_choice: "auto"
       }
     });

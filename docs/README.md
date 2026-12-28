@@ -54,7 +54,8 @@ somaX/
 │   ├── 02-gateway/                  主机端
 │   │   ├── Mac网关与云端对接.md
 │   │   ├── 本地记忆中枢.md
-│   │   └── 心跳机制与陪伴节奏.md
+│   │   ├── 心跳机制与陪伴节奏.md
+│   │   └── 技能系统.md
 │   ├── 03-protocol/                 通信层
 │   │   └── 板与网关通信协议.md
 │   ├── 04-guides/                   开发指南
@@ -82,6 +83,7 @@ somaX/
 | 网关分工、`somaxWorker`、会话、重连、安全 | [02-gateway/Mac网关与云端对接.md](02-gateway/Mac网关与云端对接.md) |
 | 记忆、沉默视觉陪伴、勿扰、在场提醒、记忆跟进 | [02-gateway/本地记忆中枢.md](02-gateway/本地记忆中枢.md) |
 | 心跳机制、内心状态、陪伴节奏、防打扰边界 | [02-gateway/心跳机制与陪伴节奏.md](02-gateway/心跳机制与陪伴节奏.md) |
+| 技能系统：硬件热技能、电脑即时技能、思考冷技能、SKILL.md、策略与口头确认 | [02-gateway/技能系统.md](02-gateway/技能系统.md) |
 | 板与网关的消息和音频帧 | [03-protocol/板与网关通信协议.md](03-protocol/板与网关通信协议.md)、[protocol/README.md](../protocol/README.md) |
 | 接线、串口、装环境、烧录 | [04-guides/Mac连接Korvo说明.md](04-guides/Mac连接Korvo说明.md)、[04-guides/Mac开发环境搭建.md](04-guides/Mac开发环境搭建.md) |
 | 决策 D1～D18 和遗留事项 | [05-decisions/查漏补缺与待决清单.md](05-decisions/查漏补缺与待决清单.md)、[05-decisions/仓库规划.md](05-decisions/仓库规划.md) |

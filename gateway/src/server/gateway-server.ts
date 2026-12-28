@@ -35,18 +35,15 @@ import { ANNOUNCE_KWS_TAIL_MS, Announcer, type AnnouncerDeps } from "../audio/an
 import type { StructuredPresence } from "../proactive/sensors/index.js";
 import { MockQwenRealtimeClient } from "../qwen/mock-client.js";
 import { WorkerRunner } from "../worker/runner.js";
-import {
-  DISPATCH_SPOKEN,
-  PERSONA_SPEAK_HINT,
-  humanizeMechanicsText,
-  spokenTaskStatus
-} from "../qwen/persona.js";
+import { humanizeMechanicsText } from "../qwen/persona.js";
 import { MemoryHub } from "../memory/hub.js";
 import { MemoryLlm } from "../memory/llm.js";
 import { inQuietHours, ProactiveEngine } from "../proactive/engine.js";
 import { Heartbeat } from "../proactive/heartbeat.js";
 import { cleanupSensorTemp, combinePresence, PresenceSensors } from "../proactive/sensors/index.js";
 import { parsePresenceAnswer, PRESENCE_VISION_QUESTION } from "../proactive/presence.js";
+import { createDefaultSkillRegistry, defaultCommandRunner, type SkillRegistry } from "../skills/registry.js";
+import type { SkillCommandRunner, SkillContext } from "../skills/types.js";
 
 export interface GatewayServerDeps {
   qwenClient?: IQwenRealtimeClient;
@@ -59,6 +56,11 @@ export interface GatewayServerDeps {
   announceSynthesize?: AnnouncerDeps["synthesize"];
   announcePresence?: () => Promise<StructuredPresence>;
   announceNow?: () => Date;
+  skillRegistry?: SkillRegistry;
+  skillCommandRunner?: SkillCommandRunner;
+  skillsDir?: string;
+  skillsPolicyPath?: string;
+  describeMacScreenshot?: (jpegPath: string, question?: string) => Promise<{ ok: boolean; description?: string; error?: string }>;
 }
 
 const BARGE_IN_COOLDOWN_MS = 1000;
@@ -135,6 +137,8 @@ export class GatewayServer {
   private proactive: ProactiveEngine | null = null;
   private heartbeat: Heartbeat | null = null;
   private readonly announcer: Announcer;
+  private readonly skills: SkillRegistry;
+  private readonly skillCommandRunner: SkillCommandRunner;
   private presenceSensors: PresenceSensors | null = null;
   private readonly announcedWorkerKeys = new Set<string>();
   private assistantCaptionBuf = new Map<string, string>();
@@ -259,6 +263,14 @@ export class GatewayServer {
         void this.startCall();
       }
     });
+    this.skillCommandRunner = deps?.skillCommandRunner ?? defaultCommandRunner;
+    this.skills = deps?.skillRegistry ?? createDefaultSkillRegistry({
+      skillsDir: deps?.skillsDir ?? path.join(config.configDir, "skills"),
+      policyPath: deps?.skillsPolicyPath ?? path.join(config.configDir, "skills-policy.json"),
+      log: (m) => this.log("Skills: " + m)
+    });
+    this.qwen.setToolsGetter?.(() => this.skills.getQwenTools());
+    this.qwen.setExtraInstructionsGetter?.(() => this.buildExtraInstructions());
     this.bindQwenEvents();
     this.bindWorkerEvents();
   }
@@ -271,7 +283,7 @@ export class GatewayServer {
         llm: this.deps?.memoryLlm,
         log: (m) => this.log("Memory: " + m)
       });
-      this.qwen.setExtraInstructionsGetter?.(() => this.memory?.getInstructionsExtra() ?? "");
+      this.qwen.setExtraInstructionsGetter?.(() => this.buildExtraInstructions());
       this.worker.setMemoryPrefixFn((taskText) => this.memory?.getWorkerMemoryPrefix(taskText) ?? "");
       this.memory.start();
 
@@ -422,7 +434,8 @@ export class GatewayServer {
             heartbeat: this.heartbeat
               ? this.heartbeat.health()
               : { enabled: this.config.heartbeatEnabled !== false, started: false },
-            announce: { ...this.announcer.health(), kwsGated: this.kws.isAnnouncementGated() }
+            announce: { ...this.announcer.health(), kwsGated: this.kws.isAnnouncementGated() },
+            skills: this.skills.status().counts
           })
         );
         return;
@@ -430,6 +443,18 @@ export class GatewayServer {
       if (req.method === "GET" && urlPath === "/api/map") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true, deviceConnected: this.deviceWs !== null, ...this.homeMap.snapshot(this.deviceWs !== null) }));
+        return;
+      }
+      if (req.method === "GET" && urlPath === "/api/skills") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(this.skills.status()));
+        return;
+      }
+      if (req.method === "POST" && urlPath === "/api/skills/reload") {
+        const status = this.skills.reload();
+        this.qwen.refreshSessionInstructions?.();
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(status));
         return;
       }
       if (req.method === "POST" && urlPath === "/device/snapshot") {
@@ -1579,6 +1604,70 @@ export class GatewayServer {
     this.qwen.on("toolCall", (call) => this.handleToolCall(call));
   }
 
+  private buildExtraInstructions(): string {
+    const parts = [
+      this.skills.getInstructionsExtra(),
+      this.memory?.getInstructionsExtra() ?? ""
+    ]
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return parts.join("\n\n");
+  }
+
+  private buildSkillContext(): SkillContext {
+    return {
+      sendDeviceControl: (action, opts) => this.sendDeviceControl(action, opts),
+      getDeviceState: () => ({
+        cameraEnabled: this.cameraEnabled,
+        volumeLevel: this.volumeLevel,
+        speakerEnabled: this.speakerEnabled,
+        dndEnabled: this.dndEnabled
+      }),
+      captureAndDescribe: (question, keepCameraOn) => this.captureAndDescribe(question, keepCameraOn),
+      describeMacScreenshot: async (jpegPath, question) => {
+        if (this.deps?.describeMacScreenshot) {
+          return this.deps.describeMacScreenshot(jpegPath, question);
+        }
+        const apiKey = process.env.SOMAX_VISION_API_KEY ?? this.config.dashscopeApiKey;
+        if (!apiKey) {
+          return { ok: false, error: "missing_vision_api_key" };
+        }
+        const res = await describeImage(jpegPath, question, {
+          apiKey,
+          url: process.env.SOMAX_VISION_URL,
+          model: process.env.SOMAX_VISION_MODEL
+        });
+        return { ok: res.ok, description: res.description, error: res.error };
+      },
+      enqueueWorkerTask: (taskText) => {
+        this.callTaskCount += 1;
+        const rec = this.worker.enqueue(taskText);
+        return { taskId: rec.taskId, status: rec.status };
+      },
+      getWorkerTask: (taskId) => {
+        const rec = taskId ? this.worker.getTask(taskId) : this.worker.listTasks().at(-1);
+        if (!rec) return undefined;
+        return {
+          taskId: rec.taskId,
+          status: rec.status,
+          progress: rec.progress,
+          summary: rec.summary
+        };
+      },
+      cancelWorkerTask: (taskId) => this.worker.cancel(taskId),
+      endConversation: () => {
+        this.pendingVoiceGoodbye = true;
+        this.goodbyeResponseBytes = 0;
+      },
+      runCommand: this.skillCommandRunner,
+      policy: this.skills.getPolicy(),
+      confirm: this.skills.getConfirmationManager(),
+      getColdSkill: (skillId) => this.skills.getColdSkill(skillId),
+      listColdSkills: () => this.skills.listColdSkills(),
+      log: (m) => this.log(m)
+    };
+  }
+
   private handleToolCall(call: QwenToolCall): void {
     this.log("Qwen toolCall " + call.name + " args=" + call.argumentsJson.slice(0, 200));
     let args: Record<string, unknown> = {};
@@ -1588,193 +1677,23 @@ export class GatewayServer {
       args = {};
     }
 
-    if (call.name === "dispatch_worker_task") {
-      const taskText = String(args.task ?? "").trim();
-      if (!taskText) {
-        this.qwen.sendToolOutput(call.callId, { ok: false, reason: "任务内容为空", spoken: "嗯？你想让我想什么呀？", hint: PERSONA_SPEAK_HINT });
-        return;
-      }
-      this.callTaskCount += 1;
-      const rec = this.worker.enqueue(taskText);
-      this.qwen.sendToolOutput(call.callId, {
-        ok: true,
-        task_id: rec.taskId,
-        status: rec.status,
-        spoken: DISPATCH_SPOKEN,
-        hint: PERSONA_SPEAK_HINT
-      });
-      return;
-    }
-
-    if (call.name === "get_task_status") {
-      const id = typeof args.task_id === "string" && args.task_id ? args.task_id : undefined;
-      const rec = id ? this.worker.getTask(id) : this.worker.listTasks().at(-1);
-      if (!rec) {
-        this.qwen.sendToolOutput(call.callId, {
-          ok: true,
-          has_task: false,
-          spoken: "我现在没有在想什么事情呀。"
-        });
-        return;
-      }
-      this.qwen.sendToolOutput(call.callId, {
-        ok: true,
-        task_id: rec.taskId,
-        status: rec.status,
-        progress: humanizeMechanicsText(rec.progress ?? ""),
-        summary: humanizeMechanicsText(rec.summary ?? ""),
-        spoken: spokenTaskStatus(rec.status, rec.summary),
-        hint: PERSONA_SPEAK_HINT
-      });
-      return;
-    }
-
-    if (call.name === "cancel_worker_task") {
-      const id = typeof args.task_id === "string" && args.task_id ? args.task_id : undefined;
-      const result = this.worker.cancel(id);
-      this.qwen.sendToolOutput(call.callId, {
-        ...result,
-        spoken: result.ok ? "好，那我先不想了。" : "我现在没有在想什么事情呀。",
-        hint: PERSONA_SPEAK_HINT
-      });
-      return;
-    }
-
-    if (call.name === "control_camera") {
-      const action = String(args.action ?? "").trim().toLowerCase();
-      if (action === "on") {
-        this.sendDeviceControl("camera_on");
-        this.qwen.sendToolOutput(call.callId, {
-          ok: true,
-          camera: "on",
-          spoken: "好的，相机已经打开了。"
-        });
-        return;
-      }
-      if (action === "off") {
-        this.sendDeviceControl("camera_off");
-        this.qwen.sendToolOutput(call.callId, {
-          ok: true,
-          camera: "off",
-          spoken: "好的，相机已经关掉了。"
-        });
-        return;
-      }
-      if (action === "status") {
-        this.qwen.sendToolOutput(call.callId, {
-          ok: true,
-          camera: this.cameraEnabled ? "on" : "off",
-          spoken: this.cameraEnabled ? "相机现在是开着的。" : "相机现在是关着的。",
-          hint: "如果用户要你看画面、描述外貌或拍照，请立刻调用 see_camera，不要只根据 status 猜测；相机预览关闭时 see_camera 仍可临时拍照。"
-        });
-        return;
-      }
-      this.qwen.sendToolOutput(call.callId, { ok: false, reason: "不支持的相机动作" });
-      return;
-    }
-
-    if (call.name === "see_camera") {
-      const question = typeof args.question === "string" ? args.question : undefined;
-      const keep = args.keep_camera_on === true || args.keep_camera_on === "true" || this.cameraEnabled;
-      void this.captureAndDescribe(question, keep)
-        .then((out) => this.qwen.sendToolOutput(call.callId, out))
-        .catch((e: Error) =>
-          this.qwen.sendToolOutput(call.callId, { ok: false, reason: e.message, spoken: "抱歉，看图的时候出了点问题。" })
+    void this.skills
+      .dispatch(call.name, args, this.buildSkillContext())
+      .then((res) => {
+        const { createResponse, ...payload } = res;
+        this.qwen.sendToolOutput(
+          call.callId,
+          payload,
+          createResponse === false ? { createResponse: false } : undefined
         );
-      return;
-    }
-
-    if (call.name === "control_device") {
-      const action = String(args.action ?? "").trim().toLowerCase();
-      if (action === "set_volume") {
-        const raw = Number(args.volume);
-        if (!Number.isFinite(raw)) {
-          this.qwen.sendToolOutput(call.callId, { ok: false, reason: "缺少有效音量值" });
-          return;
-        }
-        const level = Math.max(0, Math.min(100, Math.round(raw)));
-        this.sendDeviceControl("set_volume", { volume: level });
+      })
+      .catch((e: Error) => {
         this.qwen.sendToolOutput(call.callId, {
-          ok: true,
-          volume: level,
-          spoken: "好的，音量已经调到 " + String(level) + "。"
+          ok: false,
+          reason: e.message,
+          spoken: "刚才执行的时候出了点小问题。"
         });
-        return;
-      }
-      if (action === "volume_up") {
-        this.sendDeviceControl("volume_up");
-        this.qwen.sendToolOutput(call.callId, {
-          ok: true,
-          volume: this.volumeLevel,
-          spoken: "好的，声音调大到 " + String(this.volumeLevel) + " 了。"
-        });
-        return;
-      }
-      if (action === "volume_down") {
-        this.sendDeviceControl("volume_down");
-        this.qwen.sendToolOutput(call.callId, {
-          ok: true,
-          volume: this.volumeLevel,
-          spoken: "好的，声音调小到 " + String(this.volumeLevel) + " 了。"
-        });
-        return;
-      }
-      if (action === "mute_speaker") {
-        this.sendDeviceControl("mute_speaker");
-        this.qwen.sendToolOutput(call.callId, {
-          ok: true,
-          speaker: "muted",
-          spoken: "好的，扬声器已静音。"
-        });
-        return;
-      }
-      if (action === "unmute_speaker") {
-        this.sendDeviceControl("unmute_speaker");
-        this.qwen.sendToolOutput(call.callId, {
-          ok: true,
-          speaker: "on",
-          spoken: "好的，扬声器已经打开了。"
-        });
-        return;
-      }
-      if (action === "open_page") {
-        const page = String(args.page ?? "").trim().toLowerCase() as DevicePageName;
-        if (!["companion", "history", "settings", "selftest"].includes(page)) {
-          this.qwen.sendToolOutput(call.callId, { ok: false, reason: "不支持的页面名称" });
-          return;
-        }
-        const labels: Record<DevicePageName, string> = {
-          companion: "主界面",
-          history: "聊天记录页",
-          settings: "设置页",
-          selftest: "硬件自测页"
-        };
-        this.sendDeviceControl("open_page", { page });
-        this.qwen.sendToolOutput(call.callId, {
-          ok: true,
-          page,
-          spoken: "好的，已切换到" + labels[page] + "。"
-        });
-        return;
-      }
-      this.qwen.sendToolOutput(call.callId, { ok: false, reason: "不支持的硬件控制动作" });
-      return;
-    }
-
-    if (call.name === "end_conversation") {
-      this.pendingVoiceGoodbye = true;
-      this.goodbyeResponseBytes = 0;
-      // The goodbye was already spoken in the response that called this tool; do not
-      // start another response (this used to race and trigger "Cannot create response...").
-      this.qwen.sendToolOutput(
-        call.callId,
-        { ok: true, spoken: "好的，有事再叫我。" },
-        { createResponse: false }
-      );
-      return;
-    }
-
-    this.qwen.sendToolOutput(call.callId, { ok: false, reason: `未知工具：${call.name}` });
+      });
   }
 
   private bindWorkerEvents(): void {
