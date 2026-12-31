@@ -9,6 +9,10 @@ Soma（经典 / 圣诞）之外的第二套 UI 角色：坐在米白陶土色编
 - `shiba_clip_02_yawn_stretch.c`：待机 / 点击反应，打哈欠
 - `shiba_clip_03_look_around.c`：待机 / 点击反应，左右张望
 - `shiba_clip_04_happy_speak.c`：说话时循环播放，嘴部开合
+- `shiba_clip_05_comfort`：安慰短片（轻转头 + 微笑）
+- `shiba_clip_06_pleased`：小得意短片（微笑点头）
+- `shiba_clip_07_think`：思考短片（托腮/沉思）
+- `shiba_mouth_overlays`：说话嘴部叠层（ROI 对准嘴）
 - 全部为 200x200、24 fps 基线 JPEG，由 `../lulu/lulu_player.c` 播放，背景为 #FBF6EC
 - 导出的符号名与经典 Soma 相同（`lulu_clip_*`），所以 `lulu_ui.c` 的动画逻辑不用改；界面沿用经典 Soma 的暖色主题，不带圣诞树
 

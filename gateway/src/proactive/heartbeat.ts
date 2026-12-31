@@ -25,7 +25,7 @@ import type { PresenceSensors, SensorsHealth, StructuredPresence } from "./senso
 import type { AnnounceUrgency } from "../audio/announcer.js";
 
 export type HeartbeatMood = "happy" | "curious" | "sleepy" | "calm";
-export type BoardMood = "happy" | "curious" | "sleepy";
+export type BoardMood = "happy" | "curious" | "sleepy" | "comfort" | "pleased";
 export type HeartbeatAction = "quiet" | "mood" | "bubble" | "skipped";
 
 export interface HeartbeatState {
@@ -265,7 +265,7 @@ export function parseHeartbeatDecision(reply: string): HeartbeatDecision {
   if (o.action !== "bubble") return { action: "quiet" };
   const text = sanitizeThought(o.text);
   if (!text) return { action: "quiet" };
-  const mood = o.mood === "happy" || o.mood === "curious" || o.mood === "sleepy" ? o.mood : undefined;
+  const mood = o.mood === "happy" || o.mood === "curious" || o.mood === "sleepy" || o.mood === "comfort" || o.mood === "pleased" ? o.mood : undefined;
   const decision: HeartbeatDecision = { action: "bubble", text, speak: o.speak === true };
   if (mood) decision.mood = mood;
   if (typeof o.speak_reason === "string" && o.speak_reason.trim()) {

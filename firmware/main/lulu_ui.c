@@ -10,10 +10,18 @@
 #include "bringup_state.h"
 #include "bringup_input.h"
 #include "lulu_config.h"
+#include "lulu_provisioning.h"
 #include "lulu_ws.h"
 #include "lulu_audio.h"
 #include "sdkconfig.h"
 #include "ui/lulu_ui_character.h"
+#if defined(CONFIG_LULU_UI_CHARACTER_SHIBA)
+#include "ui/characters/shiba/shiba_mouth_overlays.h"
+/* Extra short clips live in the shiba pack; classic lulu_clips.h (via player.h) only declares 01-04. */
+extern const lulu_clip_t lulu_clip_05_comfort;
+extern const lulu_clip_t lulu_clip_06_pleased;
+extern const lulu_clip_t lulu_clip_07_think;
+#endif
 #if LULU_UI_CHAR_IS_CHRISTMAS
 #include "ui/characters/lulu_christmas/xmas_tree_img.h"
 #endif
@@ -213,6 +221,13 @@ static lv_obj_t *s_touch_dot;
 
 #if LULU_UI_CHAR_IS_LULU
 static lv_obj_t *s_lulu_img;
+#if defined(CONFIG_LULU_UI_CHARACTER_SHIBA)
+static lv_obj_t *s_mouth_img;
+static uint8_t s_mouth_level;
+#endif
+static lv_obj_t *s_prov_banner;
+static lv_obj_t *s_prov_banner_lbl;
+static lv_obj_t *s_btn_reprov;
 static lv_obj_t *s_brand;
 static lv_obj_t *s_nav_items[4];
 static lv_obj_t *s_status_chip;
@@ -241,6 +256,9 @@ static bool s_lulu_fps_logged;
 static int64_t s_lulu_next_act_ms;
 static uint8_t s_lulu_last_act = 0xFF;
 static bool s_lulu_touch_playing;
+static int64_t s_lulu_micro_until_ms;
+static int64_t s_lulu_micro_next_ms;
+static uint8_t s_lulu_micro_kind;
 static bool s_lulu_speak_active;
 
 static uint8_t s_lulu_blink_phase;   /* 0=open, 1=blink1, 2=gap, 3=blink2 */
@@ -605,7 +623,7 @@ static bool lulu_tick_blink(int64_t now_ms)
 /* Context for person-like reactions (tap context + expression from ui.mood) */
 static int64_t s_chat_ended_ms = 0;    /* when the last chat ended; 0 = none */
 static lulu_call_state_t s_prev_call_for_end = LULU_CALL_IDLE;
-static uint8_t s_mood = 0;             /* 0 none, 1 happy, 2 curious, 3 sleepy */
+static uint8_t s_mood = 0;             /* 0 none, 1 happy, 2 curious, 3 sleepy, 4 comfort, 5 pleased */
 static int64_t s_mood_until_ms = 0;
 #define LULU_MOOD_HOLD_MS 20000
 #define LULU_JUST_ENDED_MS 90000
@@ -639,20 +657,28 @@ static bool lulu_mood_active(int64_t now_ms)
 static void lulu_start_scene_idle_clip(int64_t now_us, int64_t now_ms)
 {
     if (lulu_mood_active(now_ms)) {
-        if (s_mood == 3) {
+        if (s_mood == 3) { /* sleepy */
             lulu_begin_clip(&lulu_clip_02_yawn_stretch, now_us);
             return;
         }
-        if (s_mood == 2) {
+        if (s_mood == 4) { /* comfort: soft lean / smile, not yawn */
+            lulu_begin_clip(&lulu_clip_05_comfort, now_us);
+            return;
+        }
+        if (s_mood == 2) { /* curious */
             lulu_begin_clip(&lulu_clip_03_look_around, now_us);
             return;
         }
-        if (s_mood == 1) {
+        if (s_mood == 5) { /* pleased: squint/nod, not speaking loop */
+            lulu_begin_clip(&lulu_clip_06_pleased, now_us);
+            return;
+        }
+        if (s_mood == 1) { /* happy */
             lulu_begin_clip(&lulu_clip_04_happy_speak, now_us);
             return;
         }
     }
-    if (s_local_hour >= 22 || (s_local_hour >= 0 && s_local_hour < 7)) {
+    if (lulu_is_late()) {
         lulu_begin_clip(&lulu_clip_02_yawn_stretch, now_us);
         return;
     }
@@ -688,26 +714,80 @@ static bool lulu_mood_draw_idle(int64_t now_ms)
     if (!lulu_mood_active(now_ms)) return false;
     bool blink = lulu_tick_blink(now_ms);
     uint16_t st;
-    if (s_mood == 1) {
 #if LULU_UI_CHAR_IS_CHRISTMAS
-        /* Christmas LISTEN_SMILE has no gift; keep gift-holding idle static so idle happy does not jump poses */
-        st = blink ? LULU_STATIC_IDLE_BLINK : LULU_STATIC_IDLE_NEUTRAL;   /* happy */
+    if (s_mood == 1 || s_mood == 5) {
+        st = blink ? LULU_STATIC_IDLE_BLINK : LULU_STATIC_IDLE_NEUTRAL;   /* happy / pleased */
 #else
-        st = blink ? LULU_STATIC_IDLE_BLINK : LULU_STATIC_LISTEN_SMILE;   /* happy */
+    if (s_mood == 1 || s_mood == 5) {
+        st = blink ? LULU_STATIC_IDLE_BLINK : LULU_STATIC_LISTEN_SMILE;   /* happy / pleased */
 #endif
     } else if (s_mood == 2) {
         st = blink ? LULU_STATIC_IDLE_BLINK : LULU_STATIC_THINK_PONDER;   /* curious */
+    } else if (s_mood == 4) {
+        st = blink ? LULU_STATIC_IDLE_BLINK : LULU_STATIC_LISTEN_SMILE;   /* comfort */
     } else {
-        st = blink ? LULU_STATIC_IDLE_BLINK : LULU_STATIC_IDLE_NEUTRAL;   /* sleepy: calm face */
+        st = blink ? LULU_STATIC_IDLE_BLINK : LULU_STATIC_IDLE_NEUTRAL;   /* sleepy */
     }
     lulu_player_request(&lulu_clip_statics, st);
     return true;
 }
 
+
+#if defined(CONFIG_LULU_UI_CHARACTER_SHIBA)
+static void lulu_mouth_sync_to_playback(void)
+{
+    if (!s_mouth_img || !s_lulu_img) return;
+    if (!lulu_audio_is_speaking()) {
+        lv_obj_add_flag(s_mouth_img, LV_OBJ_FLAG_HIDDEN);
+        s_mouth_level = 0;
+        return;
+    }
+    uint8_t lvl = lulu_audio_get_play_level();
+    uint8_t idx;
+    if (lvl < 18) idx = SHIBA_MOUTH_CLOSED;
+    else if (lvl < 70) idx = SHIBA_MOUTH_SLIGHT;
+    else if (lvl < 150) idx = SHIBA_MOUTH_OPEN;
+    else idx = SHIBA_MOUTH_WIDE;
+    if (idx != s_mouth_level) {
+        s_mouth_level = idx;
+        lv_image_set_src(s_mouth_img, shiba_mouth_overlays[idx]);
+    }
+    lv_coord_t x = lv_obj_get_x(s_lulu_img) + SHIBA_MOUTH_ROI_X;
+    lv_coord_t y = lv_obj_get_y(s_lulu_img) + SHIBA_MOUTH_ROI_Y;
+    int32_t scale = lv_image_get_scale(s_lulu_img);
+    if (scale != 256 && scale > 0) {
+        x = lv_obj_get_x(s_lulu_img) + (SHIBA_MOUTH_ROI_X * scale) / 256;
+        y = lv_obj_get_y(s_lulu_img) + (SHIBA_MOUTH_ROI_Y * scale) / 256;
+        lv_image_set_scale(s_mouth_img, scale);
+    } else {
+        lv_image_set_scale(s_mouth_img, 256);
+    }
+    lv_obj_set_pos(s_mouth_img, x, y);
+    lv_obj_clear_flag(s_mouth_img, LV_OBJ_FLAG_HIDDEN);
+}
+#endif
+
 static void lulu_anim_timer_cb(lv_timer_t *t)
 {
     (void)t;
     lulu_tap_fx_tick(esp_timer_get_time() / 1000);
+    lulu_net_info_t neti;
+    lulu_net_get(&neti);
+    lulu_provisioning_poll_boot_gate(neti.state == LULU_NET_GOT_IP);
+    if (s_prov_banner && s_prov_banner_lbl) {
+        if (lulu_provisioning_is_active()) {
+            char buf[96];
+            snprintf(buf, sizeof(buf), "配网热点 %s · 手机打开 192.168.4.1",
+                     lulu_provisioning_ap_ssid());
+            set_label_if_changed(s_prov_banner_lbl, buf);
+            lv_obj_clear_flag(s_prov_banner, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_prov_banner, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+#if defined(CONFIG_LULU_UI_CHARACTER_SHIBA)
+    if (s_lulu_img) lulu_mouth_sync_to_playback();
+#endif
     if (!s_lulu_img || s_page != LULU_PAGE_COMPANION) return;
 
     /* Swap in any newly decoded PSRAM RGB565 frame from CPU0 decode task */
@@ -807,6 +887,11 @@ static void lulu_anim_timer_cb(lv_timer_t *t)
             s_lulu_clip_frame = shown;
             lulu_player_request(&lulu_clip_04_happy_speak, shown);
         }
+#elif defined(CONFIG_LULU_UI_CHARACTER_SHIBA)
+        /* Shiba lip-sync: stable face + small mouth overlay driven by playback RMS. */
+        (void)lvl;
+        (void)f;
+        lulu_player_request(&lulu_clip_statics, LULU_STATIC_LISTEN_SMILE);
 #else
         lulu_player_request(&lulu_clip_04_happy_speak, s_lulu_clip_frame);
 #endif
@@ -834,19 +919,20 @@ static void lulu_anim_timer_cb(lv_timer_t *t)
         return;
     }
     if (s_char_st == CHAR_WORK || (s_task_pending > 0 && s_in_call)) {
-        if (s_lulu_active_clip != &lulu_clip_01_scratch_head) {
-            lulu_begin_clip(&lulu_clip_01_scratch_head, now_us);
+        const lulu_clip_t *think_clip = &lulu_clip_07_think;
+        if (s_lulu_active_clip != think_clip) {
+            lulu_begin_clip(think_clip, now_us);
         }
         int64_t elapsed_us = now_us - s_lulu_clip_start_us;
-        uint32_t f = (uint32_t)((elapsed_us * (int64_t)lulu_clip_01_scratch_head.fps) / 1000000LL);
-        if (f < lulu_clip_01_scratch_head.frame_count) {
+        uint32_t f = (uint32_t)((elapsed_us * (int64_t)think_clip->fps) / 1000000LL);
+        if (f < think_clip->frame_count) {
             s_lulu_clip_frame = (uint16_t)f;
-            lulu_player_request(&lulu_clip_01_scratch_head, s_lulu_clip_frame);
+            lulu_player_request(think_clip, s_lulu_clip_frame);
         } else {
-            /* Brief ponder beat (~1.2s) before repeating scratch_head */
-            int64_t pause_us = elapsed_us - ((int64_t)lulu_clip_01_scratch_head.frame_count * 1000000LL) / (int64_t)lulu_clip_01_scratch_head.fps;
-            if (pause_us >= 1200000LL) {
-                lulu_begin_clip(&lulu_clip_01_scratch_head, now_us);
+            /* Brief ponder beat (~0.9s) before repeating the think clip */
+            int64_t pause_us = elapsed_us - ((int64_t)think_clip->frame_count * 1000000LL) / (int64_t)think_clip->fps;
+            if (pause_us > 900000LL) {
+                lulu_begin_clip(think_clip, now_us);
             } else {
                 lulu_player_request(&lulu_clip_statics, LULU_STATIC_THINK_PONDER);
             }
@@ -915,7 +1001,21 @@ static void lulu_anim_timer_cb(lv_timer_t *t)
         if (lulu_mood_draw_idle(now_ms)) {
             /* expression follows the tone of what was said */
         } else {
-            uint16_t st = lulu_tick_blink(now_ms) ? LULU_STATIC_IDLE_BLINK : LULU_STATIC_IDLE_NEUTRAL;
+            /* Occasional tiny ear/head motion between blinks (nod or ponder flash). */
+            if (s_lulu_micro_next_ms == 0) {
+                s_lulu_micro_next_ms = now_ms + (int64_t)lulu_rand_range(4500, 8000);
+            } else if (now_ms >= s_lulu_micro_next_ms && s_lulu_blink_phase == 0) {
+                s_lulu_micro_kind = (uint8_t)(esp_random() % 2U);
+                s_lulu_micro_until_ms = now_ms + (int64_t)lulu_rand_range(280, 420);
+                s_lulu_micro_next_ms = now_ms + (int64_t)lulu_rand_range(5000, 9000);
+            }
+            uint16_t st;
+            if (s_lulu_micro_until_ms && now_ms < s_lulu_micro_until_ms) {
+                st = s_lulu_micro_kind ? LULU_STATIC_LISTEN_NOD : LULU_STATIC_THINK_PONDER;
+            } else {
+                s_lulu_micro_until_ms = 0;
+                st = lulu_tick_blink(now_ms) ? LULU_STATIC_IDLE_BLINK : LULU_STATIC_IDLE_NEUTRAL;
+            }
             lulu_player_request(&lulu_clip_statics, st);
         }
     }
@@ -1547,6 +1647,17 @@ static void on_dnd(lv_event_t *e) { (void)e; toggle_dnd(); }
 static void on_mute(lv_event_t *e) { (void)e; toggle_mute(); }
 static void on_to_tasks(lv_event_t *e) { (void)e; show_page(LULU_PAGE_TASKS); }
 static void on_to_settings(lv_event_t *e) { (void)e; show_page(LULU_PAGE_SETTINGS); }
+
+static void on_reprovision(lv_event_t *e)
+{
+    (void)e;
+    ESP_LOGW(TAG, "user requested SoftAP reprovisioning");
+    esp_err_t err = lulu_provisioning_start_softap();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "provisioning start failed: %s", esp_err_to_name(err));
+    }
+    show_page(LULU_PAGE_COMPANION);
+}
 static void on_to_diag(lv_event_t *e) { (void)e; show_page(LULU_PAGE_DIAG); }
 static void on_to_home(lv_event_t *e) { (void)e; show_page(LULU_PAGE_COMPANION); }
 static void on_to_map(lv_event_t *e);
@@ -1668,6 +1779,10 @@ static void lulu_tap_fx_tick(int64_t now_ms)
             float u = (float)dt / 220.0f;
             dy = (int32_t)lroundf(4.0f * sinf(u * (float)M_PI) * (1.0f - 0.35f * u));
         }
+    } else if (!s_lulu_active_clip && !s_lulu_touch_playing && s_page == LULU_PAGE_COMPANION) {
+        /* Subtle breathing while parked on a static pose (~3.2s period, 0..-2 px). */
+        float u = (float)(now_ms % 3200) / 3200.0f;
+        dy = -(int32_t)lroundf(1.0f + sinf(u * 2.0f * (float)M_PI));
     }
     if (dy != s_tap_bounce_last_dy) {
         s_tap_bounce_last_dy = dy;
@@ -1781,10 +1896,26 @@ static void on_screen_pressed(lv_event_t *e)
 #endif
         txt = head_txt[s_tap_head_idx++ % 2];
     } else {
-        uint8_t i = s_tap_body_idx++ % 4;
-        clip = body_clips[i];
-        clip_no = (i == 0) ? 4 : (int)i;
-        txt = body_txt[(s_tap_body_idx - 1) % 5];
+        /* Body tap: pick a clip that fits the current mood when one is active. */
+        if (lulu_mood_active(now_ms)) {
+            if (s_mood == 4) { clip = &lulu_clip_05_comfort; clip_no = 5; }
+            else if (s_mood == 5) { clip = &lulu_clip_06_pleased; clip_no = 6; }
+            else if (s_mood == 3) { clip = &lulu_clip_02_yawn_stretch; clip_no = 2; }
+            else if (s_mood == 2) { clip = &lulu_clip_03_look_around; clip_no = 3; }
+            else if (s_mood == 1) { clip = &lulu_clip_06_pleased; clip_no = 6; }
+            else { clip = &lulu_clip_03_look_around; clip_no = 3; }
+        } else {
+            /* Avoid random yawn / full speak loop on a casual tap. */
+            static const lulu_clip_t *const calm_body[3] = {
+                &lulu_clip_01_scratch_head,
+                &lulu_clip_03_look_around,
+                &lulu_clip_06_pleased,
+            };
+            uint8_t i = s_tap_body_idx++ % 3;
+            clip = calm_body[i];
+            clip_no = (clip == &lulu_clip_06_pleased) ? 6 : (clip == &lulu_clip_03_look_around) ? 3 : 1;
+        }
+        txt = body_txt[(s_tap_body_idx) % 5];
     }
 
     bool play_clip = true;
@@ -1800,13 +1931,13 @@ static void on_screen_pressed(lv_event_t *e)
             clip_no = 0;
             txt = (s_char_st == CHAR_REPLY) ? "等我说完这句哦～" : "我在听呢，稍等一下～";
         } else {
-            clip = &lulu_clip_03_look_around;
-            clip_no = 3;
+            clip = &lulu_clip_07_think;
+            clip_no = 7;
             txt = "我在想事情，等会儿陪你～";
         }
     } else if (!strcmp(ctx, "just_ended")) {
-        clip = &lulu_clip_04_happy_speak;
-        clip_no = 4;
+        clip = &lulu_clip_06_pleased;
+        clip_no = 6;
         txt = "刚才聊得挺开心～还想聊就叫我";
     } else if (!strcmp(ctx, "late")) {
         clip = &lulu_clip_02_yawn_stretch;
@@ -2279,6 +2410,28 @@ static void build_companion(lv_obj_t *page)
     lv_obj_set_pos(s_lulu_img, 61, 40);
     lv_obj_add_flag(s_lulu_img, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_lulu_img, on_char_click, LV_EVENT_CLICKED, NULL);
+#if defined(CONFIG_LULU_UI_CHARACTER_SHIBA)
+    s_mouth_img = lv_image_create(page);
+    lv_image_set_src(s_mouth_img, shiba_mouth_overlays[SHIBA_MOUTH_CLOSED]);
+    lv_image_set_pivot(s_mouth_img, 0, 0);
+    lv_obj_set_pos(s_mouth_img, 61 + SHIBA_MOUTH_ROI_X, 40 + SHIBA_MOUTH_ROI_Y);
+    lv_obj_add_flag(s_mouth_img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_mouth_img, LV_OBJ_FLAG_CLICKABLE);
+#endif
+    s_prov_banner = lv_obj_create(page);
+    lv_obj_set_size(s_prov_banner, 760, 44);
+    lv_obj_set_pos(s_prov_banner, 20, 8);
+    lv_obj_set_style_bg_color(s_prov_banner, lv_color_hex(0x3D2B1F), 0);
+    lv_obj_set_style_bg_opa(s_prov_banner, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_prov_banner, 12, 0);
+    lv_obj_set_style_border_width(s_prov_banner, 0, 0);
+    lv_obj_set_style_pad_all(s_prov_banner, 8, 0);
+    lv_obj_add_flag(s_prov_banner, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_prov_banner, LV_OBJ_FLAG_SCROLLABLE);
+    s_prov_banner_lbl = lv_label_create(s_prov_banner);
+    lv_label_set_text(s_prov_banner_lbl, "配网热点");
+    lv_obj_set_style_text_font(s_prov_banner_lbl, lulu_font_14, 0);
+    lv_obj_set_style_text_color(s_prov_banner_lbl, lv_color_hex(0xFFFFFF), 0);
 #else
     s_char_buf = lv_draw_buf_create(CHAR_SIZE, CHAR_SIZE, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
     s_char_canvas = lv_canvas_create(page);
@@ -2697,8 +2850,12 @@ static void build_settings(lv_obj_t *page)
     s_pair_lbl = lv_label_create(card);
     lv_obj_set_style_text_font(s_pair_lbl, lulu_font_24, 0);
     lv_obj_set_style_text_color(s_pair_lbl, lv_color_hex(COL_WORK), 0);
-    lv_obj_set_pos(s_pair_lbl, 0, 254);
+    lv_obj_set_pos(s_pair_lbl, 0, 210);
     set_label_if_changed(s_pair_lbl, "");
+
+    s_btn_reprov = make_pill_btn(card, "重新配网", COL_TANG, 0xFFFFFF, 160, 44, on_reprovision, NULL);
+    lv_obj_set_pos(s_btn_reprov, 0, 260);
+    lv_obj_set_style_text_font(lv_obj_get_child(s_btn_reprov, 0), lulu_font_14, 0);
 
 #if LULU_UI_CHAR_IS_LULU
     lv_obj_t *back = make_pill_btn(page, "返回", COL_TANG, 0xFFFFFF, 140, 52, on_to_home, NULL);
@@ -3555,6 +3712,8 @@ void lulu_ui_on_msg(const lulu_msg_t *msg)
                 if (!strcmp(msg->mood, "happy")) m = 1;
                 else if (!strcmp(msg->mood, "curious")) m = 2;
                 else if (!strcmp(msg->mood, "sleepy")) m = 3;
+                else if (!strcmp(msg->mood, "comfort")) m = 4;
+                else if (!strcmp(msg->mood, "pleased")) m = 5;
                 if (m) {
                     s_mood = m;
                     s_mood_until_ms = esp_timer_get_time() / 1000 + LULU_MOOD_HOLD_MS;

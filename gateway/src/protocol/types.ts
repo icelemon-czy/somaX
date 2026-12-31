@@ -264,7 +264,7 @@ export interface UiNoticeMessage {
  */
 export interface UiMoodMessage {
   type: "ui.mood";
-  mood?: "happy" | "curious" | "sleepy" | "calm";
+  mood?: "happy" | "curious" | "sleepy" | "comfort" | "pleased" | "calm";
   hour?: number;
 }
 

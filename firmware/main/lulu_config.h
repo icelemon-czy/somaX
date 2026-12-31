@@ -44,8 +44,7 @@ esp_err_t lulu_config_set_dnd(bool enabled);
 const char *lulu_announce_mode_str(uint8_t mode);
 esp_err_t lulu_config_clear_token(void);
 
-/** D6 SoftAP provisioning stub — reserved for future phone web config. */
-esp_err_t lulu_provisioning_start_softap(void);
+/* SoftAP provisioning: see lulu_provisioning.h */
 
 #ifdef __cplusplus
 }

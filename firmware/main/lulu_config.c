@@ -274,8 +274,3 @@ esp_err_t lulu_config_clear_token(void)
     return lulu_config_set_token("");
 }
 
-esp_err_t lulu_provisioning_start_softap(void)
-{
-    ESP_LOGW(TAG, "SoftAP provisioning not implemented yet (D6 reserved stub)");
-    return ESP_ERR_NOT_SUPPORTED;
-}

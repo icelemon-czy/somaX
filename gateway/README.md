@@ -48,3 +48,15 @@ npm run dev
 - **视觉** `src/vision/`：处理板上拍照。
 - **技能系统** `src/skills/`：实时会话工具的注册表，包括硬件热技能（`control_device` 可打开地图页）、Mac 电脑即时技能（`mac_app`、`mac_media`、`mac_info`、`mac_screen`）和 `~/.config/somax/skills/<slug>/SKILL.md` 冷技能（经 `run_skill` 执行）。查看：`GET /api/skills`；热重载：`POST /api/skills/reload`。见 [docs/02-gateway/技能系统.md](../docs/02-gateway/技能系统.md)。
 - 健康检查：`GET http://127.0.0.1:8765/health`。
+
+
+## 开机自启（macOS LaunchAgent）
+
+独立标签 `io.somax.gateway`，**不会**安装或修改 `io.soma.gateway`。
+
+```bash
+./scripts/install-launch-agent.sh     # 写入 ~/Library/LaunchAgents/io.somax.gateway.plist 并 load
+./scripts/uninstall-launch-agent.sh   # 仅移除该 LaunchAgent
+```
+
+包装脚本在 `8765` 已被占用时以退出码 0 结束，配合 `KeepAlive.SuccessfulExit=false`，避免与手动启动的网关抢端口；下次登录/重启且端口空闲时再拉起。日志：`~/.config/somax/logs/gateway-launchd.log` 与 `/tmp/somax-gateway-live.log`。

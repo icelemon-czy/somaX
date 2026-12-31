@@ -21,6 +21,9 @@ extern const lulu_clip_t lulu_clip_01_scratch_head;
 extern const lulu_clip_t lulu_clip_02_yawn_stretch;
 extern const lulu_clip_t lulu_clip_03_look_around;
 extern const lulu_clip_t lulu_clip_04_happy_speak;
+extern const lulu_clip_t lulu_clip_05_comfort;
+extern const lulu_clip_t lulu_clip_06_pleased;
+extern const lulu_clip_t lulu_clip_07_think;
 extern const lulu_clip_t lulu_clip_statics;
 
 #define LULU_STATIC_IDLE_NEUTRAL 0

@@ -3,8 +3,10 @@
  * Rule-based, no extra model call. Returns null when the tone is neutral,
  * so the board keeps its normal expression.
  */
-export type LuluMood = "happy" | "curious" | "sleepy";
+export type LuluMood = "happy" | "curious" | "sleepy" | "comfort" | "pleased";
 
+const COMFORT = ["难过", "伤心", "累了", "辛苦", "别担心", "我陪你", "抱抱", "压力", "烦"];
+const PLEASED = ["太棒了", "真厉害", "完成了", "搞定了", "夸你", "谢谢你", "做得好", "真好"];
 const SLEEPY = [
   "困", "好困", "累", "疲惫", "疲倦", "想睡", "睡觉", "晚安", "没睡好", "哈欠",
   "没精神", "好晚", "熬夜", "早点睡", "休息一下", "歇会儿"
@@ -33,6 +35,8 @@ export function moodFromTone(text: string | undefined | null): LuluMood | null {
   const t = (text ?? "").trim();
   if (!t) return null;
   if (hasAny(t, SLEEPY)) return "sleepy";
+  if (hasAny(t, COMFORT)) return "comfort";
+  if (hasAny(t, PLEASED)) return "pleased";
   if (hasAny(t, HAPPY)) return "happy";
   if (hasAny(t, CURIOUS)) return "curious";
   return null;

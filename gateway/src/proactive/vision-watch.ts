@@ -17,7 +17,7 @@ export const VISION_WATCH_FRAME_W = 32;
 export const VISION_WATCH_FRAME_H = 24;
 const RECENT_THOUGHTS_MAX = 8;
 
-export type VisionWatchMood = "happy" | "curious" | "sleepy";
+export type VisionWatchMood = "happy" | "curious" | "sleepy" | "comfort" | "pleased";
 
 export interface VisionWatchGates {
   deviceConnected: boolean;
@@ -192,7 +192,7 @@ export function parseVisionWatchDecision(raw: string): VisionWatchDecision {
   text = Array.from(text).slice(0, VISION_WATCH_MAX_TEXT_CHARS).join("");
   if (!text) return quiet;
   const d: VisionWatchDecision = { action: "speak", text, speak: o.speak !== false };
-  if (o.mood === "happy" || o.mood === "curious" || o.mood === "sleepy") d.mood = o.mood;
+  if (o.mood === "happy" || o.mood === "curious" || o.mood === "sleepy" || o.mood === "comfort" || o.mood === "pleased") d.mood = o.mood;
   if (o.urgency === "low" || o.urgency === "normal" || o.urgency === "high") d.urgency = o.urgency;
   if (typeof o.followup_index === "number" && Number.isInteger(o.followup_index) && o.followup_index >= 1) {
     d.followupIndex = o.followup_index;

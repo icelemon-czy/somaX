@@ -8,6 +8,8 @@ describe("ui.mood tone classification", () => {
     assert.equal(moodFromTone("太好了，我今天很开心"), "happy");
     assert.equal(moodFromTone("你今天过得怎么样？"), "curious");
     assert.equal(moodFromTone("我有点困了"), "sleepy");
+    assert.equal(moodFromTone("别担心，我陪你"), "comfort");
+    assert.equal(moodFromTone("太棒了，搞定了"), "pleased");
     assert.equal(moodFromTone("把音量调到五十"), null);
     assert.equal(moodFromTone(""), null);
   });

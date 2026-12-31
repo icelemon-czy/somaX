@@ -5,6 +5,7 @@ idf_component_register(
         "bringup_input.c"
         "bringup_ui.c"
         "lulu_config.c"
+        "lulu_provisioning.c"
         "lulu_net.c"
         "lulu_proto.c"
         "lulu_ws.c"
@@ -34,6 +35,7 @@ idf_component_register(
         esp_ringbuf
         esp-sr
         esp_http_client
+        esp_http_server
 )
 
 # LVGL 9.6 deprecates lv_obj_add/clear_flag; keep Stage 0 code compiling cleanly.
@@ -57,7 +59,14 @@ elseif(CONFIG_LULU_UI_CHARACTER_SHIBA)
         "ui/characters/shiba/shiba_clip_01_scratch_head.c"
         "ui/characters/shiba/shiba_clip_02_yawn_stretch.c"
         "ui/characters/shiba/shiba_clip_03_look_around.c"
-        "ui/characters/shiba/shiba_clip_04_happy_speak.c")
+        "ui/characters/shiba/shiba_clip_04_happy_speak.c"
+        "ui/characters/shiba/shiba_clip_05_comfort.c"
+        "ui/characters/shiba/shiba_clip_06_pleased.c"
+        "ui/characters/shiba/shiba_clip_07_think.c"
+        "ui/characters/shiba/shiba_mouth_overlays.c")
+    target_add_binary_data(${COMPONENT_LIB} "ui/characters/shiba/shiba_clip_05_comfort.bin" BINARY)
+    target_add_binary_data(${COMPONENT_LIB} "ui/characters/shiba/shiba_clip_06_pleased.bin" BINARY)
+    target_add_binary_data(${COMPONENT_LIB} "ui/characters/shiba/shiba_clip_07_think.bin" BINARY)
 elseif(NOT CONFIG_LULU_UI_CHARACTER_XIAOBAN)
     target_sources(${COMPONENT_LIB} PRIVATE
         "ui/characters/lulu/lulu_player.c"
