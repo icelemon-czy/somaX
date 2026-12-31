@@ -24,6 +24,11 @@ typedef struct {
 
 esp_err_t lulu_cam_set_enabled(bool enabled);
 bool lulu_cam_is_enabled(void);
+/* True while a one-shot snapshot temporarily runs the camera that the user had off.
+ * The UI uses this to keep showing the character without the camera preview box. */
+bool lulu_cam_is_silent_capture(void);
+/* Mark that the user explicitly opened the camera (ends silent-capture hiding). */
+void lulu_cam_claim_preview(void);
 
 /* Copy latest preview RGB565 (little-endian) frame into dst (must be
  * LULU_CAM_PREVIEW_W * LULU_CAM_PREVIEW_H * 2 bytes).

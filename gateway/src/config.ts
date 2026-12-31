@@ -62,6 +62,15 @@ export interface GatewayConfig {
   heartbeatSenseScreenshot: boolean;
   /** Comma-separated whitelist roots for git sensing. */
   heartbeatGitRoots: string;
+  /** 30-second single-frame vision watch while idle. Default on. */
+  visionWatchEnabled: boolean;
+  visionWatchIntervalMs: number;
+  visionWatchDiffThreshold: number;
+  visionWatchFallbackMs: number;
+  /** Minimum gap between proactive spoken lines (heartbeat + vision). Default 5 min. */
+  announceCooldownMs: number;
+  /** Max proactive spoken lines per day. Default 24. */
+  announceDailyCap: number;
 }
 
 export interface PersistedState {
@@ -130,6 +139,12 @@ function parseIntOr(v: string | undefined, fallback: number): number {
   if (v === undefined || v === "") return fallback;
   const n = Number.parseInt(v, 10);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function clampFloat(v: string | undefined, fallback: number, lo: number, hi: number): number {
+  const n = v === undefined || v === "" ? NaN : Number.parseFloat(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(hi, Math.max(lo, n));
 }
 
 export function loadConfig(opts?: {
@@ -254,6 +269,12 @@ export function loadConfig(opts?: {
     heartbeatSenseScreen: parseBool(get("SOMAX_HEARTBEAT_SENSE_SCREEN", "true"), true),
     heartbeatSenseScreenshot: parseBool(get("SOMAX_HEARTBEAT_SENSE_SCREENSHOT", "true"), true),
     heartbeatGitRoots: get("SOMAX_HEARTBEAT_GIT_ROOTS", "/Users/zhiyongchen/Projects"),
+    visionWatchEnabled: parseBool(get("SOMAX_VISION_WATCH_ENABLED", "true"), true),
+    visionWatchIntervalMs: Math.max(10_000, parseIntOr(get("SOMAX_VISION_WATCH_INTERVAL_MS", "30000"), 30_000)),
+    visionWatchDiffThreshold: clampFloat(get("SOMAX_VISION_WATCH_DIFF_THRESHOLD", "0.08"), 0.08, 0.01, 0.5),
+    visionWatchFallbackMs: Math.max(30_000, parseIntOr(get("SOMAX_VISION_WATCH_FALLBACK_MS", "180000"), 180_000)),
+    announceCooldownMs: parseIntOr(get("SOMAX_ANNOUNCE_COOLDOWN_MS", "300000"), 300_000),
+    announceDailyCap: Math.max(1, parseIntOr(get("SOMAX_ANNOUNCE_DAILY_CAP", "24"), 24)),
     warnings
   };
 }

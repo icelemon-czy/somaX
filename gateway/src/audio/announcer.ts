@@ -12,15 +12,17 @@ import {
 import type { StructuredPresence } from "../proactive/sensors/index.js";
 
 export type AnnounceMode = "off" | "results" | "auto";
-export type AnnounceSource = "heartbeat" | "worker";
+export type AnnounceSource = "heartbeat" | "vision" | "worker";
 export type AnnounceUrgency = "low" | "normal" | "high";
 
 export const ANNOUNCE_MAX_AUDIO_MS = 12_000;
 export const ANNOUNCE_SYNTH_TIMEOUT_MS = 10_000;
 export const ANNOUNCE_KWS_TAIL_MS = 1500;
 export const WORKER_ANNOUNCE_TTL_MS = 30 * 60_000;
-export const HEARTBEAT_SPEAK_COOLDOWN_MS = 60 * 60_000;
-export const HEARTBEAT_SPEAK_DAILY_MAX = 6;
+/** Default proactive spoken cooldown: 5 minutes (override with SOMAX_ANNOUNCE_COOLDOWN_MS). */
+export const HEARTBEAT_SPEAK_COOLDOWN_MS = 5 * 60_000;
+/** Default proactive spoken daily cap (override with SOMAX_ANNOUNCE_DAILY_CAP). */
+export const HEARTBEAT_SPEAK_DAILY_MAX = 24;
 export const ANNOUNCE_POST_CALL_MS = 10 * 60_000;
 
 export interface AnnounceGates {
@@ -39,6 +41,13 @@ export interface AnnounceRequest {
   speak: boolean;
   reason?: string;
   urgency?: AnnounceUrgency;
+  /**
+   * Called at most once when the line is actually delivered: spoken aloud (spoken=true)
+   * or shown as an unblocked on-screen bubble (spoken=false, e.g. the model chose silence
+   * or synthesis failed). Never called when the line was dropped by DND, a call, cooldown,
+   * quiet hours, mode, presence or any other block.
+   */
+  onDelivered?: (spoken: boolean) => void;
 }
 
 export interface AnnounceDecisionLog {
@@ -64,6 +73,10 @@ export interface AnnouncerDeps {
   onPlaybackStart?: (durationMs: number) => void;
   onPlaybackCancel?: () => void;
   quietHours?: (now: Date) => boolean;
+  /** Proactive (heartbeat/vision) spoken cooldown. Default 5 minutes. */
+  proactiveCooldownMs?: number;
+  /** Proactive (heartbeat/vision) daily spoken cap. Default 24. */
+  proactiveDailyCap?: number;
   log?: (msg: string) => void;
   now?: () => Date;
   synthTimeoutMs?: number;
@@ -80,6 +93,14 @@ interface Item extends AnnounceRequest {
   hash: number;
   audioMs: number;
   playbackTimer?: NodeJS.Timeout;
+  settled?: boolean;
+}
+
+/** Fallback reasons where the bubble was still a genuine delivery of the line. */
+const DELIVERED_FALLBACK_REASONS = new Set(["llm_silent"]);
+
+function isDeliveredFallback(reason: string): boolean {
+  return DELIVERED_FALLBACK_REASONS.has(reason) || reason.startsWith("synthesis_") || reason === "audio_too_long" || reason === "send_failed";
 }
 
 interface Persisted {
@@ -93,6 +114,11 @@ interface Persisted {
 function localDay(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+/** Heartbeat and vision-watch lines are casual proactive remarks sharing the same limits. */
+export function isProactiveSource(source: AnnounceSource): boolean {
+  return source === "heartbeat" || source === "vision";
 }
 
 export function containsWakeWord(text: string): boolean {
@@ -138,9 +164,9 @@ export class Announcer {
         this.fallback(q, "mode_off");
       }
     } else if (mode === "results") {
-      if (this.active?.source === "heartbeat") this.cancelActive("mode_results_only", false);
+      if (this.active && isProactiveSource(this.active.source)) this.cancelActive("mode_results_only", false);
       for (const q of [...this.queue]) {
-        if (q.source === "heartbeat") {
+        if (isProactiveSource(q.source)) {
           this.queue = this.queue.filter((i) => i !== q);
           this.fallback(q, "mode_results_only");
         }
@@ -152,6 +178,14 @@ export class Announcer {
 
   get busy(): boolean {
     return this.active !== null;
+  }
+
+  private get proactiveCooldownMs(): number {
+    return this.deps.proactiveCooldownMs ?? HEARTBEAT_SPEAK_COOLDOWN_MS;
+  }
+
+  private get proactiveDailyCap(): number {
+    return this.deps.proactiveDailyCap ?? HEARTBEAT_SPEAK_DAILY_MAX;
   }
 
   private now(): Date {
@@ -214,7 +248,7 @@ export class Announcer {
     const mode = this.deps.mode;
     if (this.stopped) return "stopped";
     if (mode === "off") return "mode_off";
-    if (source === "heartbeat" && mode !== "auto") return "mode_results_only";
+    if (isProactiveSource(source) && mode !== "auto") return "mode_results_only";
     const g = this.deps.getGates();
     if (!g.deviceConnected) return "disconnected";
     if (!g.devicePaired) return "unpaired";
@@ -223,8 +257,9 @@ export class Announcer {
     if (!g.speakerEnabled) return "speaker_muted";
     if (this.active && this.active !== exclude) return "announcement_active";
     const now = this.now();
-    if (isAnnounceQuietTime(now) || this.deps.quietHours?.(now)) return "quiet_hours";
-    if (source === "heartbeat") {
+    const inQuiet = this.deps.quietHours ? this.deps.quietHours(now) : isAnnounceQuietTime(now);
+    if (inQuiet) return "quiet_hours";
+    if (isProactiveSource(source)) {
       this.rollDay();
       const t = now.getTime();
       if (this.state.lastCallEndedAt !== null && t - this.state.lastCallEndedAt < ANNOUNCE_POST_CALL_MS) {
@@ -232,11 +267,11 @@ export class Announcer {
       }
       if (
         this.state.lastHeartbeatSpokenAt !== null &&
-        t - this.state.lastHeartbeatSpokenAt < HEARTBEAT_SPEAK_COOLDOWN_MS
+        t - this.state.lastHeartbeatSpokenAt < this.proactiveCooldownMs
       ) {
         return "spoken_cooldown";
       }
-      if (this.state.heartbeatCount >= HEARTBEAT_SPEAK_DAILY_MAX) return "daily_limit";
+      if (this.state.heartbeatCount >= this.proactiveDailyCap) return "daily_limit";
     }
     return null;
   }
@@ -292,13 +327,13 @@ export class Announcer {
       this.fallback(item, req.reason || "llm_silent");
       return id;
     }
-    if (containsWakeWord(text) && req.source === "heartbeat") {
+    if (containsWakeWord(text) && isProactiveSource(req.source)) {
       this.fallback(item, "contains_wake_word");
       return id;
     }
 
     const blocked = this.blockReason(item.source);
-    if (item.source === "heartbeat") {
+    if (isProactiveSource(item.source)) {
       if (blocked) {
         this.fallback(item, blocked);
         return id;
@@ -315,7 +350,7 @@ export class Announcer {
       }
       // A worker result preempts a heartbeat announcement that has not started playing.
       const a = this.active;
-      if (a && a.source === "heartbeat" && !a.audioSent) {
+      if (a && isProactiveSource(a.source) && !a.audioSent) {
         this.cancelActive("worker_priority", false);
       }
     }
@@ -342,7 +377,7 @@ export class Announcer {
       }
     }
     for (const q of [...this.queue]) {
-      if (q.source === "heartbeat") {
+      if (isProactiveSource(q.source)) {
         this.queue = this.queue.filter((i) => i !== q);
         this.fallback(q, "in_call");
       }
@@ -418,18 +453,32 @@ export class Announcer {
     this.record(item, "screen", reason, "deferred");
   }
 
-  private show(item: Item): void {
-    if (item.displayed) return;
+  /** Returns true when the bubble was actually sent to the board. */
+  private show(item: Item): boolean {
+    if (item.displayed) return false;
     item.displayed = true;
     const g = this.deps.getGates();
-    if (!g.deviceConnected || !g.devicePaired || g.dnd) return;
+    if (!g.deviceConnected || !g.devicePaired || g.dnd || g.inCall) return false;
     this.deps.sendJson({ type: "ui.notice", code: "visual", message: item.text });
+    return true;
+  }
+
+  private settle(item: Item, delivered: boolean, spoken: boolean): void {
+    if (item.settled) return;
+    item.settled = true;
+    if (!delivered || !item.onDelivered) return;
+    try {
+      item.onDelivered(spoken);
+    } catch (err) {
+      this.deps.log?.("[announce] onDelivered error (ignored): " + String(err));
+    }
   }
 
   private fallback(item: Item, reason: string): void {
     if (this.active === item) this.active = null;
-    this.show(item);
+    const shown = this.show(item);
     this.record(item, "screen", reason, "fallback");
+    this.settle(item, shown && isDeliveredFallback(reason), false);
   }
 
   private cancelActive(reason: string, redisplay: boolean): void {
@@ -446,10 +495,12 @@ export class Announcer {
         reason
       });
       this.deps.onPlaybackCancel?.();
-    } else if (redisplay || a.source === "heartbeat") {
+    } else if (redisplay || isProactiveSource(a.source)) {
       this.show(a);
     }
     this.record(a, a.audioSent ? "speak" : "screen", reason, "cancelled");
+    // Spoken audio already settled as delivered; anything cancelled before audio is dropped.
+    this.settle(a, false, false);
   }
 
   private ensurePoll(): void {
@@ -492,7 +543,7 @@ export class Announcer {
 
         const ordered = [
           ...this.queue.filter((i) => i.source === "worker"),
-          ...this.queue.filter((i) => i.source === "heartbeat")
+          ...this.queue.filter((i) => isProactiveSource(i.source))
         ];
         let presence: StructuredPresence | null = null;
         for (const item of ordered) {
@@ -611,7 +662,7 @@ export class Announcer {
     try {
       // Gate wake detection before the first audible frame.
       this.deps.onPlaybackStart?.(audioMs);
-      if (item.source === "heartbeat") {
+      if (isProactiveSource(item.source)) {
         item.displayed = true;
         this.deps.sendJson({ type: "ui.notice", code: "visual", message: item.text });
       } else {
@@ -647,13 +698,14 @@ export class Announcer {
 
     const t = this.now().getTime();
     this.state.lastSpokenAt = t;
-    if (item.source === "heartbeat") {
+    if (isProactiveSource(item.source)) {
       this.rollDay();
       this.state.lastHeartbeatSpokenAt = t;
       this.state.heartbeatCount += 1;
     }
     this.save();
     this.record(item, "speak", item.reason || "ok", "played");
+    this.settle(item, true, true);
 
     item.playbackTimer = setTimeout(() => {
       if (this.active === item) this.active = null;

@@ -26,6 +26,8 @@
 #include <string.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/portmacro.h"
 #include "esp_timer.h"
 #include "esp_random.h"
 #include "bsp/esp32_s31_korvo_1.h"
@@ -164,6 +166,13 @@ static lv_image_dsc_t s_cam_img_dsc;
 static uint32_t s_cam_last_seq;
 static volatile int s_cam_test_ticks; /* >0 during cam_test cue */
 
+/* Camera state as the screen should show it: a silent one-shot snapshot (vision watch)
+ * must not pop up the preview box, change the layout or freeze the character animation. */
+static bool cam_ui_visible(void)
+{
+    return lulu_cam_is_enabled() && !lulu_cam_is_silent_capture();
+}
+
 static void notify_camera_state(void)
 {
     char *json = lulu_json_camera_state(lulu_cam_is_enabled());
@@ -174,12 +183,24 @@ static void notify_camera_state(void)
 }
 
 static int s_reply_idle_ticks; /* 100ms ticks in CHAR_REPLY with no audio playing */
-static volatile bool s_ctrl_pending;
-static char s_ctrl_action[24];
-static int s_ctrl_volume = -1;
-static char s_ctrl_page[24];
-static char s_ctrl_req_id[48];
-static bool s_ctrl_keep_on;
+/* Bounded FIFO for gateway device.control commands. The websocket task pushes,
+ * the LVGL timer pops; s_ctrl_mux keeps a command from being read half-written.
+ * When full, the newest command is dropped so earlier ones keep their order. */
+#define CTRL_QUEUE_LEN 4
+typedef struct {
+    char action[24];
+    int volume;
+    char page[24];
+    char req_id[48];
+    bool keep_on;
+    bool enabled;
+    bool has_enabled;
+    char ann_mode[16];
+} ctrl_cmd_t;
+static ctrl_cmd_t s_ctrl_q[CTRL_QUEUE_LEN];
+static uint8_t s_ctrl_head;
+static uint8_t s_ctrl_count;
+static portMUX_TYPE s_ctrl_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static lv_obj_t *s_task_list_lbl;
 static lv_obj_t *s_settings_lbl;
@@ -257,6 +278,10 @@ static lulu_net_info_t s_net;
 static lulu_ws_info_t s_ws;
 static lv_obj_t *s_btn_spk;
 static lv_obj_t *s_btn_spk_lbl;
+static lv_obj_t *s_btn_quiet;
+static lv_obj_t *s_btn_quiet_lbl;
+static lv_obj_t *s_btn_settings_dnd;
+static lv_obj_t *s_btn_settings_dnd_lbl;
 
 static hist_entry_t s_hist[HIST_MAX];
 static int s_hist_count;
@@ -460,7 +485,7 @@ static const char *status_text(void)
 {
     if (s_ws.state == LULU_WS_PAIRING) return "等待配对";
     if (s_char_st == CHAR_ERROR) return "出错了";
-    if (s_muted && s_in_call) return "已静音";
+    if (s_muted && s_in_call) return "已闭麦";
     if (s_char_st == CHAR_REPLY) return "在回答";
     if (s_task_pending > 0 && s_in_call) return "在忙";
     switch (s_call) {
@@ -473,16 +498,29 @@ static const char *status_text(void)
     }
 }
 
+static int s_local_hour = -1;          /* from gateway ui.mood.hour; -1 = unknown (no clock on board) */
+
 static void update_led(void)
 {
-    uint32_t rgb = 0x140824;
-    const char *name = "Purple";
-    if (s_net.state != LULU_NET_GOT_IP) { rgb = 0x061430; name = "Blue (Wi-Fi)"; }
-    else if (s_ws.state == LULU_WS_PAIRING) { rgb = 0x281800; name = "Amber (Pair)"; }
-    else if (s_ws.state != LULU_WS_READY) { rgb = 0x101030; name = "Blue (GW)"; }
-    else if (s_call == LULU_CALL_LISTENING || s_call == LULU_CALL_USER_SPEAKING) { rgb = 0x042818; name = "Green (Listen)"; }
-    else if (s_char_st == CHAR_REPLY || s_call == LULU_CALL_RESPONDING) { rgb = 0x042028; name = "Cyan (Speak)"; }
-    else if (s_task_pending > 0) { rgb = 0x1C0C30; name = "Purple (Work)"; }
+    uint32_t rgb = 0x0C0516;
+    const char *name = "Purple (Idle)";
+    lulu_config_t led_cfg;
+    lulu_config_get(&led_cfg);
+    bool quiet_night = led_cfg.quiet_hours_enabled && (s_local_hour >= 23 || (s_local_hour >= 0 && s_local_hour < 7));
+    if (s_dnd) { rgb = 0x000000; name = "Off (DND)"; }
+    else if (s_char_st == CHAR_ERROR) { rgb = 0x240606; name = "Red (Error)"; }
+    else if (s_net.state != LULU_NET_GOT_IP) { rgb = 0x040E22; name = "Blue (Wi-Fi)"; }
+    else if (s_ws.state == LULU_WS_PAIRING) { rgb = 0x1E1200; name = "Amber (Pair)"; }
+    else if (s_ws.state != LULU_WS_READY) { rgb = 0x0B0B24; name = "Indigo (GW)"; }
+    else if (s_muted && s_in_call) { rgb = 0x1A0E02; name = "Amber (Muted)"; }
+    else if (s_call == LULU_CALL_USER_SPEAKING) { rgb = 0x062C1A; name = "Mint (User)"; }
+    else if (s_call == LULU_CALL_LISTENING) { rgb = 0x031E12; name = "Green (Listen)"; }
+    else if (s_char_st == CHAR_REPLY || s_call == LULU_CALL_RESPONDING) {
+        if (!s_in_call) { rgb = 0x041A20; name = "Teal (Announce)"; }
+        else { rgb = 0x042028; name = "Cyan (Speak)"; }
+    }
+    else if (s_task_pending > 0 || s_char_st == CHAR_WORK) { rgb = 0x160A28; name = "Violet (Work)"; }
+    else if (quiet_night) { rgb = 0x000000; name = "Off (Night)"; }
     bringup_input_set_led_rgb(rgb, name);
 }
 
@@ -507,6 +545,8 @@ static void lulu_begin_clip(const lulu_clip_t *clip, int64_t now_us)
     s_lulu_clip_swaps = 0;
     lulu_player_request(clip, 0);
 }
+
+static volatile bool s_lulu_mood_clip_pending;
 
 static void lulu_start_random_idle_clip(int64_t now_us)
 {
@@ -563,7 +603,6 @@ static bool lulu_tick_blink(int64_t now_ms)
 }
 
 /* Context for person-like reactions (tap context + expression from ui.mood) */
-static int s_local_hour = -1;          /* from gateway ui.mood.hour; -1 = unknown (no clock on board) */
 static int64_t s_chat_ended_ms = 0;    /* when the last chat ended; 0 = none */
 static lulu_call_state_t s_prev_call_for_end = LULU_CALL_IDLE;
 static uint8_t s_mood = 0;             /* 0 none, 1 happy, 2 curious, 3 sleepy */
@@ -595,6 +634,29 @@ static bool lulu_chat_just_ended(int64_t now_ms)
 static bool lulu_mood_active(int64_t now_ms)
 {
     return s_mood != 0 && now_ms < s_mood_until_ms;
+}
+
+static void lulu_start_scene_idle_clip(int64_t now_us, int64_t now_ms)
+{
+    if (lulu_mood_active(now_ms)) {
+        if (s_mood == 3) {
+            lulu_begin_clip(&lulu_clip_02_yawn_stretch, now_us);
+            return;
+        }
+        if (s_mood == 2) {
+            lulu_begin_clip(&lulu_clip_03_look_around, now_us);
+            return;
+        }
+        if (s_mood == 1) {
+            lulu_begin_clip(&lulu_clip_04_happy_speak, now_us);
+            return;
+        }
+    }
+    if (s_local_hour >= 22 || (s_local_hour >= 0 && s_local_hour < 7)) {
+        lulu_begin_clip(&lulu_clip_02_yawn_stretch, now_us);
+        return;
+    }
+    lulu_start_random_idle_clip(now_us);
 }
 
 #if LULU_UI_CHAR_IS_CHRISTMAS
@@ -660,7 +722,7 @@ static void lulu_anim_timer_cb(lv_timer_t *t)
 
     /* Camera preview owns CPU0: keep character on cheap static frames (blink/smile)
      * so JPEG clip decode does not starve the camera downscale/preview path. */
-    if (lulu_cam_is_enabled()) {
+    if (cam_ui_visible()) {
         s_lulu_touch_playing = false;
         s_lulu_speak_active = false;
         s_lulu_active_clip = NULL;
@@ -761,14 +823,34 @@ static void lulu_anim_timer_cb(lv_timer_t *t)
         s_lulu_active_clip = NULL;
     }
 
-    /* 3. Thinking: chin <-> ponder */
-    if (s_char_st == CHAR_ERROR || s_char_st == CHAR_WORK || (s_task_pending > 0 && s_in_call)) {
+    /* 3. Thinking / Working: play scratch_head clip for active thinking; static for error */
+    if (s_char_st == CHAR_ERROR) {
         s_lulu_active_clip = NULL;
         if (s_lulu_think_ms == 0 || now_ms >= s_lulu_think_ms) {
             s_lulu_think_ponder = !s_lulu_think_ponder;
             s_lulu_think_ms = now_ms + (int64_t)lulu_rand_range(1600, 2600);
         }
         lulu_player_request(&lulu_clip_statics, s_lulu_think_ponder ? LULU_STATIC_THINK_PONDER : LULU_STATIC_THINK_CHIN);
+        return;
+    }
+    if (s_char_st == CHAR_WORK || (s_task_pending > 0 && s_in_call)) {
+        if (s_lulu_active_clip != &lulu_clip_01_scratch_head) {
+            lulu_begin_clip(&lulu_clip_01_scratch_head, now_us);
+        }
+        int64_t elapsed_us = now_us - s_lulu_clip_start_us;
+        uint32_t f = (uint32_t)((elapsed_us * (int64_t)lulu_clip_01_scratch_head.fps) / 1000000LL);
+        if (f < lulu_clip_01_scratch_head.frame_count) {
+            s_lulu_clip_frame = (uint16_t)f;
+            lulu_player_request(&lulu_clip_01_scratch_head, s_lulu_clip_frame);
+        } else {
+            /* Brief ponder beat (~1.2s) before repeating scratch_head */
+            int64_t pause_us = elapsed_us - ((int64_t)lulu_clip_01_scratch_head.frame_count * 1000000LL) / (int64_t)lulu_clip_01_scratch_head.fps;
+            if (pause_us >= 1200000LL) {
+                lulu_begin_clip(&lulu_clip_01_scratch_head, now_us);
+            } else {
+                lulu_player_request(&lulu_clip_statics, LULU_STATIC_THINK_PONDER);
+            }
+        }
         return;
     }
 
@@ -806,7 +888,9 @@ static void lulu_anim_timer_cb(lv_timer_t *t)
                          secs, achieved, avg_ms);
             }
             s_lulu_active_clip = NULL;
-            s_lulu_next_act_ms = now_ms + (int64_t)lulu_rand_range(1800, 3800);
+            bool calm_pace = (lulu_mood_active(now_ms) && s_mood == 3) ||
+                             (s_local_hour >= 22 || (s_local_hour >= 0 && s_local_hour < 7));
+            s_lulu_next_act_ms = now_ms + (int64_t)(calm_pace ? lulu_rand_range(9000, 14000) : lulu_rand_range(2200, 4200));
             /* Keep the mood expression instead of flashing neutral for one tick. */
             if (!lulu_mood_draw_idle(now_ms)) {
                 lulu_player_request(&lulu_clip_statics, LULU_STATIC_IDLE_NEUTRAL);
@@ -816,17 +900,17 @@ static void lulu_anim_timer_cb(lv_timer_t *t)
             lulu_player_request(s_lulu_active_clip, s_lulu_clip_frame);
         }
     } else {
+        if (s_lulu_mood_clip_pending && s_lulu_blink_phase == 0) {
+            s_lulu_mood_clip_pending = false;
+            lulu_start_scene_idle_clip(now_us, now_ms);
+            return;
+        }
         if (s_lulu_next_act_ms == 0) {
             /* First clip plays ~2.2s after boot for immediate liveliness & telemetry */
             s_lulu_next_act_ms = now_ms + 2200;
         } else if (now_ms >= s_lulu_next_act_ms && s_lulu_blink_phase == 0) {
-            if (lulu_mood_active(now_ms) && s_mood == 3) {
-                /* sleepy: skip this playful clip, try again later */
-                s_lulu_next_act_ms = now_ms + (int64_t)lulu_rand_range(6000, 10000);
-            } else {
-                lulu_start_random_idle_clip(now_us);
-                return;
-            }
+            lulu_start_scene_idle_clip(now_us, now_ms);
+            return;
         }
         if (lulu_mood_draw_idle(now_ms)) {
             /* expression follows the tone of what was said */
@@ -841,7 +925,7 @@ static void lulu_anim_timer_cb(lv_timer_t *t)
 static void draw_char(void)
 {
 #if LULU_UI_CHAR_IS_LULU
-    bool cam = lulu_cam_is_enabled();
+    bool cam = cam_ui_visible();
     if (!s_lulu_cam_layout_valid || cam != s_lulu_cam_layout) lulu_apply_layout(cam);
     return;
 #else
@@ -1129,7 +1213,7 @@ static void snapshot_start(const char *req_id, bool keep_on)
 
 static void refresh_camera_ui(void)
 {
-    bool en = lulu_cam_is_enabled();
+    bool en = cam_ui_visible();
     if (s_btn_cam && s_btn_cam_lbl) {
         set_label_if_changed(s_btn_cam_lbl, en ? "相机: 开" : "相机: 关");
 #if LULU_UI_CHAR_IS_LULU
@@ -1237,8 +1321,8 @@ static void refresh_companion_labels(void)
         hero_t = "出错了";
         snprintf(hero_s, sizeof(hero_s), "连接异常，正在尝试恢复…");
     } else if (s_muted && s_in_call) {
-        hero_t = "已静音";
-        snprintf(hero_s, sizeof(hero_s), "麦克风已暂停，点击取消静音继续");
+        hero_t = "已闭麦";
+        snprintf(hero_s, sizeof(hero_s), "麦克风已暂停，轻触「开麦」继续");
     } else if (s_char_st == CHAR_REPLY) {
         hero_t = "在回答…";
         snprintf(hero_s, sizeof(hero_s), "开口插话可打断播报");
@@ -1315,9 +1399,9 @@ static void refresh_companion_labels(void)
 #endif
 
     if (s_btn_mute_lbl) {
-        set_label_if_changed(s_btn_mute_lbl, s_muted ? "取消静音" : "静音");
+        set_label_if_changed(s_btn_mute_lbl, s_muted ? "开麦" : "闭麦");
 #if LULU_UI_CHAR_IS_LULU
-        set_bg_color_if_changed(s_btn_mute, s_muted ? 0xE6A23C : COL_CARD);
+        set_bg_color_if_changed(s_btn_mute, s_muted ? COL_TANG_DEEP : COL_CARD);
         set_text_color_if_changed(s_btn_mute_lbl, s_muted ? 0xFFFFFF : COL_TITLE);
 #else
         lv_obj_set_style_bg_color(s_btn_mute, lv_color_hex(s_muted ? 0xE6A23C : COL_PILL_GRAY), 0);
@@ -1327,10 +1411,16 @@ static void refresh_companion_labels(void)
 
     if (s_in_call) {
         lv_obj_add_flag(s_btn_start, LV_OBJ_FLAG_HIDDEN);
+#if LULU_UI_CHAR_IS_LULU
+        if (s_btn_dnd) lv_obj_add_flag(s_btn_dnd, LV_OBJ_FLAG_HIDDEN);
+#endif
         lv_obj_clear_flag(s_btn_end, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(s_btn_mute, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_clear_flag(s_btn_start, LV_OBJ_FLAG_HIDDEN);
+#if LULU_UI_CHAR_IS_LULU
+        if (s_btn_dnd) lv_obj_clear_flag(s_btn_dnd, LV_OBJ_FLAG_HIDDEN);
+#endif
         lv_obj_add_flag(s_btn_end, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_btn_mute, LV_OBJ_FLAG_HIDDEN);
     }
@@ -1400,10 +1490,21 @@ static void on_end(lv_event_t *e) { (void)e; end_chat(); }
 
 static void refresh_dnd_btn(void)
 {
-    if (!s_btn_dnd_lbl) return;
-    set_label_if_changed(s_btn_dnd_lbl, s_dnd ? "勿扰中" : "勿扰");
-    set_bg_color_if_changed(s_btn_dnd, s_dnd ? 0x7A6BB5 : COL_PILL_SOFT);
-    set_text_color_if_changed(s_btn_dnd_lbl, s_dnd ? 0xFFFFFF : COL_TITLE);
+    if (s_btn_dnd && s_btn_dnd_lbl) {
+        set_label_if_changed(s_btn_dnd_lbl, s_dnd ? "勿扰中" : "勿扰");
+#if LULU_UI_CHAR_IS_LULU
+        set_bg_color_if_changed(s_btn_dnd, s_dnd ? COL_TITLE : COL_CARD);
+        set_border_color_if_changed(s_btn_dnd, s_dnd ? COL_TITLE : COL_BORDER);
+#else
+        set_bg_color_if_changed(s_btn_dnd, s_dnd ? 0x7A6BB5 : COL_PILL_SOFT);
+#endif
+        set_text_color_if_changed(s_btn_dnd_lbl, s_dnd ? 0xFFFFFF : COL_TITLE);
+    }
+    if (s_btn_settings_dnd && s_btn_settings_dnd_lbl) {
+        set_label_if_changed(s_btn_settings_dnd_lbl, s_dnd ? "已开启" : "已关闭");
+        set_bg_color_if_changed(s_btn_settings_dnd, s_dnd ? COL_TITLE : COL_PILL_GRAY);
+        set_text_color_if_changed(s_btn_settings_dnd_lbl, s_dnd ? 0xFFFFFF : COL_MUTED);
+    }
 }
 
 static void notify_dnd_state(void)
@@ -1422,7 +1523,8 @@ static void notify_audio_settings(void)
     lulu_config_t cfg;
     lulu_config_get(&cfg);
     char *json = lulu_json_ui_audio(lulu_announce_mode_str(cfg.announce_mode),
-                                    lulu_audio_get_speaker_enabled(), (int)cfg.volume);
+                                    lulu_audio_get_speaker_enabled(), (int)cfg.volume,
+                                    cfg.quiet_hours_enabled);
     if (json) {
         lulu_ws_send_text(json);
         free(json);
@@ -1432,7 +1534,9 @@ static void notify_audio_settings(void)
 static void toggle_dnd(void)
 {
     s_dnd = !s_dnd;
+    lulu_config_set_dnd(s_dnd);
     refresh_dnd_btn();
+    update_led();
     char *json = lulu_json_ui_dnd(s_dnd);
     if (json) { lulu_ws_send_text(json); free(json); }
     ESP_LOGI(TAG, "dnd enabled=%d", (int)s_dnd);
@@ -1450,9 +1554,10 @@ static void on_to_map(lv_event_t *e);
 static void on_toggle_camera(lv_event_t *e)
 {
     (void)e;
-    bool next = !lulu_cam_is_enabled();
+    bool next = !cam_ui_visible();
     s_cam_last_seq = 0;
     lulu_cam_set_enabled(next);
+    if (next) lulu_cam_claim_preview();
     refresh_camera_ui();
     notify_camera_state();
 }
@@ -1525,7 +1630,7 @@ static void tap_bubble_show(const char *txt, int64_t now_ms)
 {
     if (!s_tap_bubble) return;
     lv_label_set_text(s_tap_bubble_lbl, txt);
-    bool cam = lulu_cam_is_enabled();
+    bool cam = cam_ui_visible();
     lv_area_t ic;
     lv_obj_get_coords(s_lulu_img, &ic);
     lv_obj_update_layout(s_tap_bubble);
@@ -1854,27 +1959,27 @@ static void lulu_apply_layout(bool cam)
     if (!s_lulu_img) return;
     if (cam) {
         lv_image_set_scale(s_lulu_img, 226);            /* 200x200 -> ~176x176 */
-        lv_obj_set_pos(s_lulu_img, 10, 46);
-        lv_obj_set_pos(s_hero_title, 236, 96);
-        lv_obj_set_width(s_hero_title, 324);
-        lv_obj_set_pos(s_hero_sub, 236, 140);
-        lv_obj_set_width(s_hero_sub, 324);
-        lv_obj_set_pos(s_task_pill, 236, 196);
-        lv_obj_set_width(s_task_pill, 316);
+        lv_obj_set_pos(s_lulu_img, 14, 52);
+        lv_obj_set_pos(s_hero_title, 224, 88);
+        lv_obj_set_width(s_hero_title, 330);
+        lv_obj_set_pos(s_hero_sub, 224, 130);
+        lv_obj_set_width(s_hero_sub, 330);
+        lv_obj_set_pos(s_task_pill, 224, 188);
+        lv_obj_set_width(s_task_pill, 330);
 #if LULU_UI_CHAR_IS_CHRISTMAS
-        if (s_xmas_wave) lv_obj_set_pos(s_xmas_wave, 236, 192);
+        if (s_xmas_wave) lv_obj_set_pos(s_xmas_wave, 224, 186);
 #endif
     } else {
         lv_image_set_scale(s_lulu_img, 256);
-        lv_obj_set_pos(s_lulu_img, 61, 40);
-        lv_obj_set_pos(s_hero_title, 330, 92);
-        lv_obj_set_width(s_hero_title, 440);
-        lv_obj_set_pos(s_hero_sub, 330, 138);
-        lv_obj_set_width(s_hero_sub, 440);
-        lv_obj_set_pos(s_task_pill, 330, 192);
-        lv_obj_set_width(s_task_pill, 330);
+        lv_obj_set_pos(s_lulu_img, 56, 46);
+        lv_obj_set_pos(s_hero_title, 308, 86);
+        lv_obj_set_width(s_hero_title, 460);
+        lv_obj_set_pos(s_hero_sub, 308, 128);
+        lv_obj_set_width(s_hero_sub, 460);
+        lv_obj_set_pos(s_task_pill, 308, 188);
+        lv_obj_set_width(s_task_pill, 380);
 #if LULU_UI_CHAR_IS_CHRISTMAS
-        if (s_xmas_wave) lv_obj_set_pos(s_xmas_wave, 330, 188);
+        if (s_xmas_wave) lv_obj_set_pos(s_xmas_wave, 308, 186);
 #endif
     }
 }
@@ -1915,15 +2020,15 @@ static void lulu_restyle_companion(lv_obj_t *page)
     lv_obj_t *bar = lv_obj_get_parent(s_status_lbl);
 
     s_net_chip = lulu_chip(bar);
-    lv_obj_set_height(s_net_chip, 30);
-    lv_obj_align(s_net_chip, LV_ALIGN_TOP_RIGHT, -166, 11);
+    lv_obj_set_height(s_net_chip, 32);
+    lv_obj_align(s_net_chip, LV_ALIGN_TOP_RIGHT, -142, 11);
     lv_obj_set_style_text_font(s_net_lbl, lulu_font_14, 0);
     lv_obj_set_style_text_color(s_net_lbl, lv_color_hex(0x6E5744), 0);
     lv_obj_set_parent(s_net_lbl, s_net_chip);
     lv_obj_align(s_net_lbl, LV_ALIGN_LEFT_MID, 12, 0);
 
     s_status_chip = lulu_chip(bar);
-    lv_obj_set_height(s_status_chip, 30);
+    lv_obj_set_height(s_status_chip, 32);
     lv_obj_set_style_text_font(s_status_lbl, lulu_font_14, 0);
     lv_obj_set_style_text_color(s_status_lbl, lv_color_hex(0x6E5744), 0);
     lv_obj_set_parent(s_status_lbl, s_status_chip);
@@ -1933,9 +2038,9 @@ static void lulu_restyle_companion(lv_obj_t *page)
     lv_obj_align(s_status_dot, LV_ALIGN_LEFT_MID, 12, 0);
     lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(COL_MATCHA), 0);
 
-    /* camera toggle sits at the far right of the top bar */
-    lv_obj_set_size(s_btn_cam, 124, 34);
-    lv_obj_set_pos(s_btn_cam, 654, 9);
+    /* camera toggle sits at the far right of the top bar, matching 32px pill height */
+    lv_obj_set_size(s_btn_cam, 112, 32);
+    lv_obj_set_pos(s_btn_cam, 668, 11);
     lv_obj_set_style_bg_color(s_btn_cam, lv_color_hex(COL_CARD), 0);
     lv_obj_set_style_border_width(s_btn_cam, 1, 0);
     lv_obj_set_style_border_color(s_btn_cam, lv_color_hex(COL_BORDER), 0);
@@ -1943,7 +2048,7 @@ static void lulu_restyle_companion(lv_obj_t *page)
 
     /* preview: white photo frame with cream border */
     lv_obj_set_size(s_cam_box, LULU_CAM_PREVIEW_W + 10, LULU_CAM_PREVIEW_H + 10);
-    lv_obj_set_pos(s_cam_box, 570, 94);
+    lv_obj_set_pos(s_cam_box, 570, 78);
     lv_obj_set_style_bg_color(s_cam_box, lv_color_hex(COL_CARD), 0);
     lv_obj_set_style_radius(s_cam_box, 20, 0);
 #if LULU_UI_CHAR_IS_CHRISTMAS
@@ -1994,24 +2099,31 @@ static void lulu_restyle_companion(lv_obj_t *page)
     lv_obj_set_height(s_task_pill, 34);
 #endif
 
-    /* ---- captions: pill tags for 你 / soma ---- */
+    /* ---- captions: pill tags for 你 / Soma with subtle warm divider ---- */
     lv_obj_t *cap = lv_obj_get_parent(s_user_cap);
-    lv_obj_set_size(cap, 760, 124);
-    lv_obj_set_pos(cap, 20, 262);
-    lv_obj_set_style_radius(cap, 24, 0);
-    lv_obj_set_style_pad_all(cap, 14, 0);
+    lv_obj_set_size(cap, 760, 130);
+    lv_obj_set_pos(cap, 20, 258);
+    lv_obj_set_style_radius(cap, 22, 0);
+    lv_obj_set_style_pad_all(cap, 16, 0);
     lv_obj_add_flag(s_u_tag, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_a_tag, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *ut = lulu_tag(cap, "你", 0xF1E8DA, COL_TAG_YOU);
-    lv_obj_set_pos(ut, 4, 0);
+    lv_obj_set_pos(ut, 0, 0);
+    lv_obj_t *cap_div = lv_obj_create(cap);
+    lv_obj_remove_style_all(cap_div);
+    lv_obj_set_size(cap_div, 724, 1);
+    lv_obj_set_pos(cap_div, 0, 38);
+    lv_obj_set_style_bg_color(cap_div, lv_color_hex(COL_BORDER), 0);
+    lv_obj_set_style_bg_opa(cap_div, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(cap_div, LV_OBJ_FLAG_CLICKABLE);
 #if LULU_UI_CHAR_IS_CHRISTMAS
     lv_obj_t *at = lulu_tag(cap, "Soma", 0xFBE9E5, COL_XMAS_BERRY);
-    lv_obj_set_pos(at, 4, 44);
+    lv_obj_set_pos(at, 0, 48);
     /* Thin red-green-cream candy-cane top stripe along the caption card */
     lv_obj_t *stripe = lv_obj_create(page);
     lv_obj_remove_style_all(stripe);
     lv_obj_set_size(stripe, 720, 5);
-    lv_obj_set_pos(stripe, 40, 262);
+    lv_obj_set_pos(stripe, 40, 258);
     lv_obj_set_style_radius(stripe, 3, 0);
     lv_obj_set_style_clip_corner(stripe, true, 0);
     lv_obj_clear_flag(stripe, LV_OBJ_FLAG_CLICKABLE);
@@ -2028,16 +2140,16 @@ static void lulu_restyle_companion(lv_obj_t *page)
     }
 #else
     lv_obj_t *at = lulu_tag(cap, "Soma", 0xFDE7CC, COL_TANG_DEEP);
-    lv_obj_set_pos(at, 4, 44);
+    lv_obj_set_pos(at, 0, 48);
 #endif
-    lv_obj_set_pos(s_user_cap, 72, 0);
-    lv_obj_set_size(s_user_cap, 650, 28);
-    lv_obj_set_pos(s_asst_cap, 72, 44);
-    lv_obj_set_size(s_asst_cap, 650, 52);
+    lv_obj_set_pos(s_user_cap, 72, 2);
+    lv_obj_set_size(s_user_cap, 652, 28);
+    lv_obj_set_pos(s_asst_cap, 72, 48);
+    lv_obj_set_size(s_asst_cap, 652, 50);
 
-    /* ---- bottom: light nav pill (首页 / 任务 / 设置) + actions on right ---- */
-    lv_obj_set_size(s_dock, 400, 54);
-    lv_obj_set_pos(s_dock, 20, 406);
+    /* ---- bottom: light nav pill (首页 / 任务 / 地图 / 设置) + unified action cluster on right ---- */
+    lv_obj_set_size(s_dock, 392, 54);
+    lv_obj_set_pos(s_dock, 20, 404);
     lv_obj_set_style_radius(s_dock, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(s_dock, lv_color_hex(COL_CARD), 0);
     lv_obj_set_style_pad_all(s_dock, 0, 0);
@@ -2046,26 +2158,35 @@ static void lulu_restyle_companion(lv_obj_t *page)
         lv_obj_t *c = lv_obj_get_child(s_dock, i);
         if (c != s_btn_start && c != s_btn_end && c != s_btn_mute) lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
     }
-    /* 首页 / 任务 / 地图 / 设置: four 92 px items, 6 px outer pad, 7 px gaps */
-    s_nav_items[0] = lulu_nav_btn(s_dock, "首页", 6, 92, on_to_home, true);
-    s_nav_items[1] = lulu_nav_btn(s_dock, "任务", 105, 92, on_to_tasks, false);
-    s_nav_items[2] = lulu_nav_btn(s_dock, "地图", 204, 92, on_to_map, false);
-    s_nav_items[3] = lulu_nav_btn(s_dock, "设置", 303, 92, on_to_settings, false);
+    /* 首页 / 任务 / 地图 / 设置: four 90 px items, 6 px outer pad, 6 px gaps */
+    s_nav_items[0] = lulu_nav_btn(s_dock, "首页", 6, 90, on_to_home, true);
+    s_nav_items[1] = lulu_nav_btn(s_dock, "任务", 102, 90, on_to_tasks, false);
+    s_nav_items[2] = lulu_nav_btn(s_dock, "地图", 198, 90, on_to_map, false);
+    s_nav_items[3] = lulu_nav_btn(s_dock, "设置", 294, 90, on_to_settings, false);
 
+    /* Right cluster: [勿扰 / 闭麦] (466..580) + [开始聊天 / 结束聊天] (592..780) */
     lv_obj_set_parent(s_btn_start, page);
     lv_obj_set_parent(s_btn_end, page);
     lv_obj_set_parent(s_btn_mute, page);
-    lv_obj_set_size(s_btn_start, 180, 54);
-    lv_obj_set_pos(s_btn_start, 600, 406);
+    lv_obj_set_size(s_btn_dnd, 114, 54);
+    lv_obj_set_pos(s_btn_dnd, 466, 404);
+    lv_obj_set_style_border_width(s_btn_dnd, 1, 0);
+    lv_obj_set_style_text_font(s_btn_dnd_lbl, lulu_font_18, 0);
+    refresh_dnd_btn();
+
+    lv_obj_set_size(s_btn_start, 188, 54);
+    lv_obj_set_pos(s_btn_start, 592, 404);
     lv_obj_set_style_bg_color(s_btn_start, lv_color_hex(COL_TANG), 0);
-    lv_obj_set_size(s_btn_end, 150, 54);
-    lv_obj_set_pos(s_btn_end, 630, 406);
+
+    lv_obj_set_size(s_btn_end, 188, 54);
+    lv_obj_set_pos(s_btn_end, 592, 404);
     lv_obj_set_style_bg_color(s_btn_end, lv_color_hex(COL_CARD), 0);
     lv_obj_set_style_border_width(s_btn_end, 1, 0);
-    lv_obj_set_style_border_color(s_btn_end, lv_color_hex(0xF0CFC2), 0);
+    lv_obj_set_style_border_color(s_btn_end, lv_color_hex(0xE8B8AA), 0);
     lv_obj_set_style_text_color(lv_obj_get_child(s_btn_end, 0), lv_color_hex(COL_END), 0);
-    lv_obj_set_size(s_btn_mute, 110, 54);
-    lv_obj_set_pos(s_btn_mute, 508, 406);
+
+    lv_obj_set_size(s_btn_mute, 114, 54);
+    lv_obj_set_pos(s_btn_mute, 466, 404);
     lv_obj_set_style_bg_color(s_btn_mute, lv_color_hex(COL_CARD), 0);
     lv_obj_set_style_border_width(s_btn_mute, 1, 0);
     lv_obj_set_style_border_color(s_btn_mute, lv_color_hex(COL_BORDER), 0);
@@ -2078,10 +2199,10 @@ static void lulu_restyle_companion(lv_obj_t *page)
     lv_obj_set_pos(s_xmas_tree, 672, 92);
     lv_obj_clear_flag(s_xmas_tree, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(s_xmas_tree, LV_OBJ_FLAG_SCROLLABLE);
-    if (lulu_cam_is_enabled()) lv_obj_add_flag(s_xmas_tree, LV_OBJ_FLAG_HIDDEN);
+    if (cam_ui_visible()) lv_obj_add_flag(s_xmas_tree, LV_OBJ_FLAG_HIDDEN);
 #endif
 
-    lulu_apply_layout(lulu_cam_is_enabled());
+    lulu_apply_layout(cam_ui_visible());
 }
 
 /* chips hug their labels; called after label text updates.
@@ -2094,7 +2215,7 @@ static void lulu_fit_chips(void)
         int32_t w = lv_obj_get_width(s_net_lbl) + 24;
         if (lv_obj_get_width(s_net_chip) != w) {
             lv_obj_set_width(s_net_chip, w);
-            lv_obj_align(s_net_chip, LV_ALIGN_TOP_RIGHT, -166, 11);
+            lv_obj_align(s_net_chip, LV_ALIGN_TOP_RIGHT, -142, 11);
         }
     }
     if (s_status_chip) {
@@ -2309,7 +2430,7 @@ static void build_companion(lv_obj_t *page)
     lv_obj_set_pos(s_btn_end, 8, 0);
     lv_obj_add_flag(s_btn_end, LV_OBJ_FLAG_HIDDEN);
 
-    s_btn_mute = make_pill_btn(dock, "静音", COL_PILL_GRAY, COL_TITLE, 136, HIT_H, on_mute, NULL);
+    s_btn_mute = make_pill_btn(dock, "闭麦", COL_PILL_GRAY, COL_TITLE, 136, HIT_H, on_mute, NULL);
     lv_obj_set_pos(s_btn_mute, 190, 0);
     lv_obj_add_flag(s_btn_mute, LV_OBJ_FLAG_HIDDEN);
     s_btn_mute_lbl = lv_obj_get_child(s_btn_mute, 0);
@@ -2420,65 +2541,75 @@ static void on_announce_mode(lv_event_t *e)
     ESP_LOGI(TAG, "announce mode=%s", lulu_announce_mode_str(mode));
 }
 
+static void refresh_quiet_btn(void)
+{
+    if (!s_btn_quiet || !s_btn_quiet_lbl) return;
+    lulu_config_t cfg;
+    lulu_config_get(&cfg);
+    bool en = cfg.quiet_hours_enabled;
+    set_label_if_changed(s_btn_quiet_lbl, en ? "已开启" : "已关闭");
+#if LULU_UI_CHAR_IS_LULU
+    set_bg_color_if_changed(s_btn_quiet, en ? COL_MATCHA : COL_PILL_GRAY);
+#else
+    set_bg_color_if_changed(s_btn_quiet, en ? COL_LISTEN : COL_PILL_GRAY);
+#endif
+    set_text_color_if_changed(s_btn_quiet_lbl, en ? 0xFFFFFF : COL_MUTED);
+}
+
+static void on_toggle_quiet_hours(lv_event_t *e)
+{
+    (void)e;
+    lulu_config_t cfg;
+    lulu_config_get(&cfg);
+    bool next = !cfg.quiet_hours_enabled;
+    lulu_config_set_quiet_hours_enabled(next);
+    refresh_quiet_btn();
+    update_led();
+    notify_audio_settings();
+    ESP_LOGI(TAG, "quiet_hours_enabled=%d", (int)next);
+}
+
 static void build_settings(lv_obj_t *page)
 {
     lv_obj_t *title = lv_label_create(page);
     lv_label_set_text(title, "设置");
     lv_obj_set_style_text_font(title, lulu_font_24, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(COL_TITLE), 0);
-    lv_obj_set_pos(title, 24, 18);
+    lv_obj_set_pos(title, 24, 16);
 
-    /* Left card: 设备与网络 */
-    lv_obj_t *card = lv_obj_create(page);
-    lv_obj_set_size(card, 368, 326);
-    lv_obj_set_pos(card, 24, 62);
-    style_card(card);
-    settings_section_title(card, "设备与网络");
-    s_settings_lbl = lv_label_create(card);
-    lv_obj_set_style_text_font(s_settings_lbl, lulu_font_18, 0);
-    lv_obj_set_style_text_color(s_settings_lbl, lv_color_hex(COL_TITLE), 0);
-    lv_label_set_long_mode(s_settings_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(s_settings_lbl, 340);
-    lv_obj_set_pos(s_settings_lbl, 0, 44);
-    lv_label_set_text(s_settings_lbl, "正在读取连接状态…");
-
-    s_pair_lbl = lv_label_create(card);
-    lv_obj_set_style_text_font(s_pair_lbl, lulu_font_24, 0);
-    lv_obj_set_style_text_color(s_pair_lbl, lv_color_hex(COL_WORK), 0);
-    lv_obj_set_pos(s_pair_lbl, 0, 256);
-    set_label_if_changed(s_pair_lbl, "");
-
-    /* Right card: 音频 (merged from the former 音频 nav entry) */
+    /* Left card: 音频与陪伴 (428x334, pad 16 -> 396x302 inner) */
     lv_obj_t *acard = lv_obj_create(page);
-    lv_obj_set_size(acard, 368, 326);
-    lv_obj_set_pos(acard, 408, 62);
+    lv_obj_set_size(acard, 428, 334);
+    lv_obj_set_pos(acard, 20, 58);
     style_card(acard);
-    settings_section_title(acard, "音频");
+    lv_obj_set_style_pad_all(acard, 16, 0);
+    settings_section_title(acard, "音频与陪伴");
 
     s_audio_lbl = lv_label_create(acard);
-    lv_obj_set_style_text_font(s_audio_lbl, lulu_font_18, 0);
-    lv_obj_set_style_text_color(s_audio_lbl, lv_color_hex(COL_TITLE), 0);
-    lv_label_set_long_mode(s_audio_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(s_audio_lbl, 340);
-    lv_obj_set_pos(s_audio_lbl, 0, 44);
+    lv_obj_set_style_text_font(s_audio_lbl, lulu_font_14, 0);
+    lv_obj_set_style_text_color(s_audio_lbl, lv_color_hex(COL_MUTED), 0);
+    lv_label_set_long_mode(s_audio_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(s_audio_lbl, 396);
+    lv_obj_set_pos(s_audio_lbl, 0, 38);
     lv_label_set_text(s_audio_lbl, "音量：--");
 
-    lv_obj_t *vol_minus = make_pill_btn(acard, "-", COL_PILL_GRAY, COL_TITLE, 60, HIT_H,
+    /* Row 1: Volume slider + inline 播报音 toggle */
+    lv_obj_t *vol_minus = make_pill_btn(acard, "-", COL_PILL_GRAY, COL_TITLE, 46, 44,
                                        on_volume_step, (void *)(intptr_t)-5);
-    lv_obj_set_pos(vol_minus, 0, 146);
-    lv_obj_t *vol_plus = make_pill_btn(acard, "+", COL_PILL_GRAY, COL_TITLE, 60, HIT_H,
+    lv_obj_set_pos(vol_minus, 0, 64);
+    lv_obj_t *vol_plus = make_pill_btn(acard, "+", COL_PILL_GRAY, COL_TITLE, 46, 44,
                                       on_volume_step, (void *)(intptr_t)5);
-    lv_obj_set_pos(vol_plus, 282, 146);
+    lv_obj_set_pos(vol_plus, 218, 64);
 
     s_vol_slider = lv_slider_create(acard);
-    lv_obj_set_size(s_vol_slider, 180, 16);
-    lv_obj_set_pos(s_vol_slider, 82, 165);
+    lv_obj_set_size(s_vol_slider, 152, 16);
+    lv_obj_set_pos(s_vol_slider, 56, 78);
     lv_slider_set_range(s_vol_slider, 0, 100);
-    lv_obj_set_ext_click_area(s_vol_slider, 18);
+    lv_obj_set_ext_click_area(s_vol_slider, 16);
     lv_obj_set_style_bg_color(s_vol_slider, lv_color_hex(COL_PILL_GRAY), LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_vol_slider, lv_color_hex(COL_ACCENT), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(s_vol_slider, lv_color_hex(COL_ACCENT), LV_PART_KNOB);
-    lv_obj_set_style_pad_all(s_vol_slider, 8, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(s_vol_slider, 7, LV_PART_KNOB);
     {
         lulu_config_t cfg;
         lulu_config_get(&cfg);
@@ -2488,29 +2619,97 @@ static void build_settings(lv_obj_t *page)
     lv_obj_add_event_cb(s_vol_slider, on_volume_slider, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_vol_slider, on_volume_slider, LV_EVENT_PRESS_LOST, NULL);
 
-    s_btn_spk = make_pill_btn(acard, "扬声器：已开", COL_LISTEN, 0xFFFFFF, 220, 44, on_toggle_speaker, NULL);
-    lv_obj_set_pos(s_btn_spk, 0, 206);
+    s_btn_spk = make_pill_btn(acard, "播报音 开", COL_LISTEN, 0xFFFFFF, 120, 44, on_toggle_speaker, NULL);
+    lv_obj_set_pos(s_btn_spk, 276, 64);
     s_btn_spk_lbl = lv_obj_get_child(s_btn_spk, 0);
+    lv_obj_set_style_text_font(s_btn_spk_lbl, lulu_font_14, 0);
 
-    /* 主动开口: off / results only / auto (persisted in NVS, synced to the gateway) */
+    /* Subtle warm divider */
+    lv_obj_t *sdiv = lv_obj_create(acard);
+    lv_obj_remove_style_all(sdiv);
+    lv_obj_set_size(sdiv, 396, 1);
+    lv_obj_set_pos(sdiv, 0, 120);
+    lv_obj_set_style_bg_color(sdiv, lv_color_hex(COL_BORDER), 0);
+    lv_obj_set_style_bg_opa(sdiv, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(sdiv, LV_OBJ_FLAG_CLICKABLE);
+
+    /* Row 2: 主动开口 (off / results / auto) */
     lv_obj_t *ann_lbl = lv_label_create(acard);
     lv_label_set_text(ann_lbl, "主动开口");
     lv_obj_set_style_text_font(ann_lbl, lulu_font_18, 0);
     lv_obj_set_style_text_color(ann_lbl, lv_color_hex(COL_TITLE), 0);
-    lv_obj_set_pos(ann_lbl, 0, 266);
+    lv_obj_set_pos(ann_lbl, 0, 144);
     static const char *const ann_txt[3] = { "关", "仅结果", "自动" };
     for (int i = 0; i < 3; i++) {
-        s_btn_ann[i] = make_pill_btn(acard, ann_txt[i], COL_PILL_SOFT, COL_TITLE, 76, 38,
+        s_btn_ann[i] = make_pill_btn(acard, ann_txt[i], COL_PILL_SOFT, COL_TITLE, 88, 42,
                                      on_announce_mode, (void *)(intptr_t)i);
-        lv_obj_set_pos(s_btn_ann[i], 104 + i * 82, 256);
+        lv_obj_set_pos(s_btn_ann[i], 116 + i * 96, 134);
         s_btn_ann_lbl[i] = lv_obj_get_child(s_btn_ann[i], 0);
+        lv_obj_set_style_text_font(s_btn_ann_lbl[i], lulu_font_14, 0);
     }
     refresh_announce_btns();
 
-    lv_obj_t *back = make_pill_btn(page, "返回", COL_ACCENT, 0xFFFFFF, 140, HIT_H, on_to_home, NULL);
-    lv_obj_set_pos(back, 24, 404);
-    lv_obj_t *diag = make_pill_btn(page, "自测", COL_PILL_GRAY, COL_TITLE, 140, HIT_H, on_to_diag, NULL);
-    lv_obj_set_pos(diag, 184, 404);
+    /* Row 3: 夜间静音 (23:00-07:00) */
+    lv_obj_t *q_lbl = lv_label_create(acard);
+    lv_label_set_text(q_lbl, "夜间静音");
+    lv_obj_set_style_text_font(q_lbl, lulu_font_18, 0);
+    lv_obj_set_style_text_color(q_lbl, lv_color_hex(COL_TITLE), 0);
+    lv_obj_set_pos(q_lbl, 0, 192);
+    lv_obj_t *q_sub = lv_label_create(acard);
+    lv_label_set_text(q_sub, "23:00–07:00");
+    lv_obj_set_style_text_font(q_sub, lulu_font_14, 0);
+    lv_obj_set_style_text_color(q_sub, lv_color_hex(COL_MUTED), 0);
+    lv_obj_set_pos(q_sub, 0, 216);
+    s_btn_quiet = make_pill_btn(acard, "已开启", COL_LISTEN, 0xFFFFFF, 120, 42, on_toggle_quiet_hours, NULL);
+    lv_obj_set_pos(s_btn_quiet, 276, 190);
+    s_btn_quiet_lbl = lv_obj_get_child(s_btn_quiet, 0);
+    lv_obj_set_style_text_font(s_btn_quiet_lbl, lulu_font_14, 0);
+    refresh_quiet_btn();
+
+    /* Row 4: 勿扰模式 shortcut (synced with Home 勿扰) */
+    lv_obj_t *d_lbl = lv_label_create(acard);
+    lv_label_set_text(d_lbl, "勿扰模式");
+    lv_obj_set_style_text_font(d_lbl, lulu_font_18, 0);
+    lv_obj_set_style_text_color(d_lbl, lv_color_hex(COL_TITLE), 0);
+    lv_obj_set_pos(d_lbl, 0, 256);
+    s_btn_settings_dnd = make_pill_btn(acard, "已关闭", COL_PILL_GRAY, COL_MUTED, 120, 42, on_dnd, NULL);
+    lv_obj_set_pos(s_btn_settings_dnd, 276, 246);
+    s_btn_settings_dnd_lbl = lv_obj_get_child(s_btn_settings_dnd, 0);
+    lv_obj_set_style_text_font(s_btn_settings_dnd_lbl, lulu_font_14, 0);
+    refresh_dnd_btn();
+
+    /* Right card: 设备与网络 (318x334, pad 16 -> 286x302 inner) */
+    lv_obj_t *card = lv_obj_create(page);
+    lv_obj_set_size(card, 318, 334);
+    lv_obj_set_pos(card, 462, 58);
+    style_card(card);
+    lv_obj_set_style_pad_all(card, 16, 0);
+    settings_section_title(card, "设备与网络");
+    s_settings_lbl = lv_label_create(card);
+    lv_obj_set_style_text_font(s_settings_lbl, lulu_font_14, 0);
+    lv_obj_set_style_text_color(s_settings_lbl, lv_color_hex(COL_TITLE), 0);
+    lv_obj_set_style_text_line_space(s_settings_lbl, 8, 0);
+    lv_label_set_long_mode(s_settings_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(s_settings_lbl, 286);
+    lv_obj_set_pos(s_settings_lbl, 0, 44);
+    lv_label_set_text(s_settings_lbl, "正在读取连接状态…");
+
+    s_pair_lbl = lv_label_create(card);
+    lv_obj_set_style_text_font(s_pair_lbl, lulu_font_24, 0);
+    lv_obj_set_style_text_color(s_pair_lbl, lv_color_hex(COL_WORK), 0);
+    lv_obj_set_pos(s_pair_lbl, 0, 254);
+    set_label_if_changed(s_pair_lbl, "");
+
+#if LULU_UI_CHAR_IS_LULU
+    lv_obj_t *back = make_pill_btn(page, "返回", COL_TANG, 0xFFFFFF, 140, 52, on_to_home, NULL);
+#else
+    lv_obj_t *back = make_pill_btn(page, "返回", COL_ACCENT, 0xFFFFFF, 140, 52, on_to_home, NULL);
+#endif
+    lv_obj_set_pos(back, 20, 406);
+    lv_obj_t *diag = make_pill_btn(page, "自测", COL_CARD, COL_TITLE, 140, 52, on_to_diag, NULL);
+    lv_obj_set_pos(diag, 176, 406);
+    lv_obj_set_style_border_width(diag, 1, 0);
+    lv_obj_set_style_border_color(diag, lv_color_hex(COL_BORDER), 0);
 }
 
 
@@ -2975,14 +3174,11 @@ static void refresh_settings(void)
     if (s_audio_lbl) {
         lulu_audio_stats_t au;
         lulu_audio_get_stats(&au);
-        char aout[256];
+        char aout[160];
         snprintf(aout, sizeof(aout),
-                 "音量：%u\n"
-                 "扬声器：%s    麦克风：%s\n"
-                 "语音唤醒：Soma / 你好 Soma / Hey Soma（Mac 离线）",
+                 "音量：%u%%  ·  麦克风：%s  ·  唤醒：Soma",
                  (unsigned)cfg.volume,
-                 lulu_audio_get_speaker_enabled() ? "已开" : "已静音",
-                 au.muted ? "已静音" : "开启");
+                 au.muted ? "已闭麦" : "开启");
         set_label_if_changed(s_audio_lbl, aout);
     }
     if (s_vol_slider && !lv_slider_is_dragged(s_vol_slider) &&
@@ -2992,10 +3188,17 @@ static void refresh_settings(void)
 
     if (s_btn_spk && s_btn_spk_lbl) {
         bool spk = lulu_audio_get_speaker_enabled();
-        set_label_if_changed(s_btn_spk_lbl, spk ? "扬声器：已开" : "扬声器：已静音");
-        lv_obj_set_style_bg_color(s_btn_spk, lv_color_hex(spk ? COL_LISTEN : 0x6E6A94), 0);
+        set_label_if_changed(s_btn_spk_lbl, spk ? "播报音 开" : "播报音 关");
+#if LULU_UI_CHAR_IS_LULU
+        set_bg_color_if_changed(s_btn_spk, spk ? COL_MATCHA : COL_PILL_GRAY);
+#else
+        set_bg_color_if_changed(s_btn_spk, spk ? COL_LISTEN : COL_PILL_GRAY);
+#endif
+        set_text_color_if_changed(s_btn_spk_lbl, spk ? 0xFFFFFF : COL_MUTED);
     }
     refresh_announce_btns();
+    refresh_quiet_btn();
+    refresh_dnd_btn();
     if (s_ws.state == LULU_WS_PAIRING) {
         char p[48];
         snprintf(p, sizeof(p), "配对码：%s", s_ws.pair_code);
@@ -3078,25 +3281,32 @@ static void ui_timer_cb(lv_timer_t *t)
         }
     }
 
-    /* Apply any pending gateway device.control action safely on LVGL thread */
-    if (s_ctrl_pending) {
-        char act[24];
-        char pg[24];
-        char rid[48];
-        bool keep_on = s_ctrl_keep_on;
-        strncpy(rid, s_ctrl_req_id, sizeof(rid) - 1);
-        rid[sizeof(rid) - 1] = '\0';
-        int vol = s_ctrl_volume;
-        strncpy(act, s_ctrl_action, sizeof(act) - 1);
-        act[sizeof(act) - 1] = '\0';
-        strncpy(pg, s_ctrl_page, sizeof(pg) - 1);
-        pg[sizeof(pg) - 1] = '\0';
-        s_ctrl_pending = false;
+    /* Apply queued gateway device.control actions in arrival order on LVGL thread */
+    ctrl_cmd_t ctrl_batch[CTRL_QUEUE_LEN];
+    uint8_t ctrl_n = 0;
+    portENTER_CRITICAL(&s_ctrl_mux);
+    while (s_ctrl_count > 0) {
+        ctrl_batch[ctrl_n++] = s_ctrl_q[s_ctrl_head];
+        s_ctrl_head = (uint8_t)((s_ctrl_head + 1) % CTRL_QUEUE_LEN);
+        s_ctrl_count--;
+    }
+    portEXIT_CRITICAL(&s_ctrl_mux);
+    for (uint8_t ctrl_i = 0; ctrl_i < ctrl_n; ctrl_i++) {
+        const ctrl_cmd_t *cmd = &ctrl_batch[ctrl_i];
+        const char *act = cmd->action;
+        const char *pg = cmd->page;
+        const char *rid = cmd->req_id;
+        const char *ann = cmd->ann_mode;
+        bool keep_on = cmd->keep_on;
+        bool ctrl_en = cmd->enabled;
+        bool ctrl_has_en = cmd->has_enabled;
+        int vol = cmd->volume;
         ESP_LOGI(TAG, "device.control apply: action=%s vol=%d page=%s", act, vol, pg);
         if (!strcmp(act, "camera_on")) {
             s_cam_test_ticks = 0;
             s_cam_last_seq = 0;
             lulu_cam_set_enabled(true);
+            lulu_cam_claim_preview();
             if (s_page != LULU_PAGE_COMPANION) show_page(LULU_PAGE_COMPANION);
             notify_camera_state();
         } else if (!strcmp(act, "capture_photo")) {
@@ -3130,6 +3340,22 @@ static void ui_timer_cb(lv_timer_t *t)
             else if (!strcmp(pg, "settings")) show_page(LULU_PAGE_SETTINGS);
             else if (!strcmp(pg, "map")) show_page(LULU_PAGE_MAP);
             else if (!strcmp(pg, "selftest")) show_page(LULU_PAGE_DIAG);
+        } else if (!strcmp(act, "set_dnd") && ctrl_has_en) {
+            s_dnd = ctrl_en;
+            lulu_config_set_dnd(s_dnd);
+            refresh_dnd_btn();
+            update_led();
+            notify_dnd_state();
+            ESP_LOGI(TAG, "device.control set_dnd=%d", (int)s_dnd);
+        } else if (!strcmp(act, "set_announce_mode") && ann[0]) {
+            uint8_t mode = 2;
+            if (!strcmp(ann, "off")) mode = 0;
+            else if (!strcmp(ann, "results")) mode = 1;
+            else if (!strcmp(ann, "auto")) mode = 2;
+            lulu_config_set_announce_mode(mode);
+            refresh_announce_btns();
+            notify_audio_settings();
+            ESP_LOGI(TAG, "device.control set_announce_mode=%s", lulu_announce_mode_str(mode));
         }
     }
 
@@ -3212,7 +3438,12 @@ esp_err_t lulu_ui_start(void)
     esp_err_t bl = bsp_display_backlight_on();
     bringup_state_set_backlight((int)BSP_LCD_BACKLIGHT, bl);
 
-    bringup_input_set_led_rgb(0x140824, "Purple (Ready)");
+    {
+        lulu_config_t init_cfg;
+        lulu_config_get(&init_cfg);
+        s_dnd = init_cfg.dnd;
+    }
+    update_led();
 
     if (!bsp_display_lock(2000)) return ESP_ERR_TIMEOUT;
 
@@ -3315,14 +3546,25 @@ void lulu_ui_on_msg(const lulu_msg_t *msg)
     case LULU_MSG_UI_MOOD:
         if (msg->mood_hour >= 0) s_local_hour = msg->mood_hour;
         if (msg->mood[0]) {
-            uint8_t m = 0;
-            if (!strcmp(msg->mood, "happy")) m = 1;
-            else if (!strcmp(msg->mood, "curious")) m = 2;
-            else if (!strcmp(msg->mood, "sleepy")) m = 3;
-            if (m) {
-                s_mood = m;
-                s_mood_until_ms = esp_timer_get_time() / 1000 + LULU_MOOD_HOLD_MS;
-                ESP_LOGI(TAG, "ui.mood mood=%s hour=%d", msg->mood, s_local_hour);
+            if (!strcmp(msg->mood, "calm")) {
+                s_mood = 0;
+                s_mood_until_ms = 0;
+                ESP_LOGI(TAG, "ui.mood mood=calm hour=%d", s_local_hour);
+            } else {
+                uint8_t m = 0;
+                if (!strcmp(msg->mood, "happy")) m = 1;
+                else if (!strcmp(msg->mood, "curious")) m = 2;
+                else if (!strcmp(msg->mood, "sleepy")) m = 3;
+                if (m) {
+                    s_mood = m;
+                    s_mood_until_ms = esp_timer_get_time() / 1000 + LULU_MOOD_HOLD_MS;
+#if LULU_UI_CHAR_IS_LULU
+                    if (!s_in_call && s_char_st != CHAR_REPLY && !s_lulu_touch_playing) {
+                        s_lulu_mood_clip_pending = true;
+                    }
+#endif
+                    ESP_LOGI(TAG, "ui.mood mood=%s hour=%d", msg->mood, s_local_hour);
+                }
             }
         }
         break;
@@ -3394,17 +3636,32 @@ void lulu_ui_on_msg(const lulu_msg_t *msg)
             s_cam_test_ticks = 25;
         }
         break;
-    case LULU_MSG_DEVICE_CONTROL:
-        strncpy(s_ctrl_action, msg->ctrl_action, sizeof(s_ctrl_action) - 1);
-        s_ctrl_action[sizeof(s_ctrl_action) - 1] = '\0';
-        s_ctrl_volume = msg->ctrl_volume;
-        strncpy(s_ctrl_page, msg->ctrl_page, sizeof(s_ctrl_page) - 1);
-        s_ctrl_page[sizeof(s_ctrl_page) - 1] = '\0';
-        strncpy(s_ctrl_req_id, msg->ctrl_request_id, sizeof(s_ctrl_req_id) - 1);
-        s_ctrl_req_id[sizeof(s_ctrl_req_id) - 1] = '\0';
-        s_ctrl_keep_on = msg->ctrl_keep_camera_on;
-        s_ctrl_pending = true;
+    case LULU_MSG_DEVICE_CONTROL: {
+        ctrl_cmd_t cmd;
+        memset(&cmd, 0, sizeof(cmd));
+        strncpy(cmd.action, msg->ctrl_action, sizeof(cmd.action) - 1);
+        cmd.volume = msg->ctrl_volume;
+        strncpy(cmd.page, msg->ctrl_page, sizeof(cmd.page) - 1);
+        strncpy(cmd.req_id, msg->ctrl_request_id, sizeof(cmd.req_id) - 1);
+        cmd.keep_on = msg->ctrl_keep_camera_on;
+        cmd.enabled = msg->ctrl_enabled;
+        cmd.has_enabled = msg->ctrl_has_enabled;
+        strncpy(cmd.ann_mode, msg->ctrl_announce_mode, sizeof(cmd.ann_mode) - 1);
+        bool dropped = false;
+        portENTER_CRITICAL(&s_ctrl_mux);
+        if (s_ctrl_count >= CTRL_QUEUE_LEN) {
+            dropped = true;
+        } else {
+            s_ctrl_q[(s_ctrl_head + s_ctrl_count) % CTRL_QUEUE_LEN] = cmd;
+            s_ctrl_count++;
+        }
+        portEXIT_CRITICAL(&s_ctrl_mux);
+        if (dropped) {
+            ESP_LOGW(TAG, "device.control queue full (%d), dropped newest action=%s",
+                     CTRL_QUEUE_LEN, cmd.action);
+        }
         break;
+    }
     default:
         break;
     }

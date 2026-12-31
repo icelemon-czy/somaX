@@ -28,7 +28,9 @@ export type DeviceControlAction =
   | "volume_down"
   | "mute_speaker"
   | "unmute_speaker"
-  | "open_page";
+  | "open_page"
+  | "set_dnd"
+  | "set_announce_mode";
 export type DevicePageName = "companion" | "history" | "settings" | "selftest" | "map";
 
 export interface DeviceCapabilities {
@@ -112,6 +114,7 @@ export interface UiAudioMessage {
   announce_mode: AnnounceModeSetting;
   speaker_enabled: boolean;
   volume: number;
+  quiet_hours_enabled?: boolean;
 }
 
 /** The user tapped the screen to stop an idle announcement. */
@@ -203,6 +206,8 @@ export interface DeviceControlMessage {
   action: DeviceControlAction;
   volume?: number;
   page?: DevicePageName;
+  enabled?: boolean;
+  announce_mode?: AnnounceModeSetting;
   request_id?: string;
   keep_camera_on?: boolean;
 }
@@ -259,7 +264,7 @@ export interface UiNoticeMessage {
  */
 export interface UiMoodMessage {
   type: "ui.mood";
-  mood?: "happy" | "curious" | "sleepy";
+  mood?: "happy" | "curious" | "sleepy" | "calm";
   hour?: number;
 }
 

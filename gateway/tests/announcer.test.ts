@@ -185,7 +185,7 @@ describe("announcement guardrails and delivery", () => {
   it("persists cooldown and the daily limit across restarts", async () => {
     const h = harness();
     h.clock.now = new Date(2026, 11, 27, 8, 0);
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 24; i++) {
       h.a.submit({ source: "heartbeat", text: "喝口水吧", speak: true });
       await tick();
       await sleep(50);
@@ -193,11 +193,11 @@ describe("announcement guardrails and delivery", () => {
       h.a.submit({ source: "heartbeat", text: "再喝一口", speak: true });
       await tick();
       assert.equal(h.a.health().lastDecision?.reason, "spoken_cooldown");
-      h.clock.now = new Date(h.clock.now.getTime() + 61 * 60_000);
+      h.clock.now = new Date(h.clock.now.getTime() + 6 * 60_000);
     }
     const restored = new Announcer(h.deps);
     cleanups.push(() => restored.stop());
-    assert.equal(restored.health().dailySpokenCount, 6);
+    assert.equal(restored.health().dailySpokenCount, 24);
     assert.equal(restored.blockReason("heartbeat"), "daily_limit");
     assert.equal(restored.blockReason("worker"), null);
     h.clock.now = new Date(2026, 11, 28, 8, 0);

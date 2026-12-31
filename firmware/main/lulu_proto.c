@@ -196,7 +196,7 @@ char *lulu_json_ui_dnd(bool enabled)
     return dup_json(o);
 }
 
-char *lulu_json_ui_audio(const char *announce_mode, bool speaker_enabled, int volume)
+char *lulu_json_ui_audio(const char *announce_mode, bool speaker_enabled, int volume, bool quiet_hours_enabled)
 {
     if (volume < 0) volume = 0;
     if (volume > 100) volume = 100;
@@ -205,6 +205,7 @@ char *lulu_json_ui_audio(const char *announce_mode, bool speaker_enabled, int vo
     cJSON_AddStringToObject(o, "announce_mode", announce_mode ? announce_mode : "auto");
     cJSON_AddBoolToObject(o, "speaker_enabled", speaker_enabled);
     cJSON_AddNumberToObject(o, "volume", volume);
+    cJSON_AddBoolToObject(o, "quiet_hours_enabled", quiet_hours_enabled);
     return dup_json(o);
 }
 
@@ -382,6 +383,12 @@ esp_err_t lulu_json_parse(const char *json, lulu_msg_t *out)
         copy_str(out->ctrl_request_id, sizeof(out->ctrl_request_id), root, "request_id");
         const cJSON *keep = cJSON_GetObjectItemCaseSensitive(root, "keep_camera_on");
         out->ctrl_keep_camera_on = cJSON_IsTrue(keep);
+        const cJSON *en = cJSON_GetObjectItemCaseSensitive(root, "enabled");
+        if (cJSON_IsBool(en)) {
+            out->ctrl_has_enabled = true;
+            out->ctrl_enabled = cJSON_IsTrue(en);
+        }
+        copy_str(out->ctrl_announce_mode, sizeof(out->ctrl_announce_mode), root, "announce_mode");
     } else if (!strcmp(t, "ui.mood")) {
         out->type = LULU_MSG_UI_MOOD;
         copy_str(out->mood, sizeof(out->mood), root, "mood");

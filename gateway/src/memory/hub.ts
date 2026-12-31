@@ -145,6 +145,40 @@ export class MemoryHub {
     return this.llm;
   }
 
+  /** Read pending follow-up items stored in proactive.md. */
+  getPendingFollowUps(): string[] {
+    if (!this.enabled) return [];
+    try {
+      return this.store.readProactive().pendingFollowUps.slice();
+    } catch {
+      return [];
+    }
+  }
+
+  /** Mark a pending follow-up as surfaced so Soma does not nag about it again. */
+  consumePendingFollowUp(item: string, now = new Date()): boolean {
+    if (!this.enabled) return false;
+    const target = item.trim();
+    if (!target) return false;
+    try {
+      const st = this.store.readProactive();
+      const idx = st.pendingFollowUps.findIndex((f) => f.trim() === target);
+      if (idx < 0) return false;
+      const [removed] = st.pendingFollowUps.splice(idx, 1);
+      st.history.push({
+        at: now.toISOString(),
+        text: removed ?? target,
+        outcome: "spoken"
+      });
+      if (st.history.length > 50) st.history = st.history.slice(-50);
+      this.store.writeProactive(st);
+      return true;
+    } catch (err) {
+      this.log("consumePendingFollowUp failed: " + String(err));
+      return false;
+    }
+  }
+
   getInstructionsExtra(hint?: string): string {
     if (!this.enabled) return "";
     return this.context.build(hint);

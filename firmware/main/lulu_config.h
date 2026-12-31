@@ -24,6 +24,8 @@ typedef struct {
     uint8_t volume; /* 0..100 */
     bool speaker_enabled;
     uint8_t announce_mode; /* 0=off, 1=results, 2=auto (default) */
+    bool quiet_hours_enabled; /* 23:00-07:00 quiet hours (default true) */
+    bool dnd;
     bool has_wifi;
     bool has_gateway;
     bool has_token;
@@ -37,6 +39,8 @@ esp_err_t lulu_config_set_token(const char *token);
 esp_err_t lulu_config_set_volume(uint8_t volume);
 esp_err_t lulu_config_set_speaker_enabled(bool enabled);
 esp_err_t lulu_config_set_announce_mode(uint8_t mode);
+esp_err_t lulu_config_set_quiet_hours_enabled(bool enabled);
+esp_err_t lulu_config_set_dnd(bool enabled);
 const char *lulu_announce_mode_str(uint8_t mode);
 esp_err_t lulu_config_clear_token(void);
 

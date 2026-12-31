@@ -28,6 +28,9 @@
       "$ref": "#/$defs/ui.dnd"
     },
     {
+      "$ref": "#/$defs/ui.audio"
+    },
+    {
       "$ref": "#/$defs/volume"
     },
     {
@@ -689,7 +692,9 @@
             "volume_down",
             "mute_speaker",
             "unmute_speaker",
-            "open_page"
+            "open_page",
+            "set_dnd",
+            "set_announce_mode"
           ]
         },
         "volume": {
@@ -713,6 +718,17 @@
         },
         "keep_camera_on": {
           "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "announce_mode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "results",
+            "auto"
+          ]
         }
       },
       "additionalProperties": false
@@ -731,7 +747,8 @@
           "enum": [
             "happy",
             "curious",
-            "sleepy"
+            "sleepy",
+            "calm"
           ]
         },
         "hour": {
@@ -753,6 +770,40 @@
           "const": "ui.dnd"
         },
         "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ui.audio": {
+      "type": "object",
+      "required": [
+        "type",
+        "announce_mode",
+        "speaker_enabled",
+        "volume"
+      ],
+      "properties": {
+        "type": {
+          "const": "ui.audio"
+        },
+        "announce_mode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "results",
+            "auto"
+          ]
+        },
+        "speaker_enabled": {
+          "type": "boolean"
+        },
+        "volume": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "quiet_hours_enabled": {
           "type": "boolean"
         }
       },

@@ -135,6 +135,9 @@ typedef struct {
     char ctrl_page[24];
     char ctrl_request_id[48];
     bool ctrl_keep_camera_on;
+    bool ctrl_enabled;
+    bool ctrl_has_enabled;
+    char ctrl_announce_mode[16];
     int64_t ping_ts;
     char mood[12];   /* ui.mood: happy | curious | sleepy, empty if absent */
     int mood_hour;   /* ui.mood: local hour 0-23, -1 if absent */
@@ -158,7 +161,7 @@ char *lulu_json_ping(int64_t ts);
 char *lulu_json_pong(int64_t ts);
 char *lulu_json_camera_state(bool enabled);
 char *lulu_json_ui_dnd(bool enabled);
-char *lulu_json_ui_audio(const char *announce_mode, bool speaker_enabled, int volume);
+char *lulu_json_ui_audio(const char *announce_mode, bool speaker_enabled, int volume, bool quiet_hours_enabled);
 char *lulu_json_announce_stop(void);
 char *lulu_json_csi_status(const char *room_id, bool active, int rssi, float pkt_rate,
                            int motion_score, const char *state);

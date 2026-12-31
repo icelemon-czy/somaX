@@ -106,7 +106,7 @@ export interface VisionResult {
 export async function describeImage(
   jpegPath: string,
   question: string | undefined,
-  opts: { apiKey: string; url?: string; model?: string; timeoutMs?: number; fetchImpl?: typeof fetch }
+  opts: { apiKey: string; url?: string; model?: string; timeoutMs?: number; fetchImpl?: typeof fetch; system?: string; maxTokens?: number }
 ): Promise<VisionResult> {
   const model = opts.model ?? process.env.SOMAX_VISION_MODEL ?? DEFAULT_VISION_MODEL;
   const url = opts.url ?? process.env.SOMAX_VISION_URL ?? DEFAULT_VISION_URL;
@@ -126,6 +126,7 @@ export async function describeImage(
           {
             role: "system",
             content:
+              opts.system ??
               "你是桌面陪伴助手 Soma 的眼睛。根据图片如实、简洁地用口语中文回答用户的问题，一般不超过三句话；看不清或无法判断时直接说明。"
           },
           {
@@ -136,7 +137,7 @@ export async function describeImage(
             ]
           }
         ],
-        max_tokens: 300
+        max_tokens: opts.maxTokens ?? 300
       }),
       signal: ctrl.signal
     });

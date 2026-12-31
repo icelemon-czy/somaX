@@ -121,6 +121,9 @@ export function validateDeviceMessage(raw: unknown): ValidationResult {
       ) {
         return { ok: false, error: "ui.audio.volume must be an integer in [0, 100]" };
       }
+      if (raw.quiet_hours_enabled !== undefined && typeof raw.quiet_hours_enabled !== "boolean") {
+        return { ok: false, error: "ui.audio.quiet_hours_enabled must be a boolean" };
+      }
       return { ok: true, message: raw as unknown as DeviceToGatewayMessage };
     }
     case "announce.stop": {

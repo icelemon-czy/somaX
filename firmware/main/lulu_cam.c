@@ -515,6 +515,19 @@ bool lulu_cam_is_enabled(void)
     return s_enabled;
 }
 
+static volatile bool s_silent_capture; /* temporary snapshot while the user camera is off */
+
+bool lulu_cam_is_silent_capture(void)
+{
+    return s_silent_capture;
+}
+
+void lulu_cam_claim_preview(void)
+{
+    /* User explicitly opened the camera: stop treating the running capture as silent. */
+    s_silent_capture = false;
+}
+
 bool lulu_cam_copy_latest(uint16_t *dst, uint32_t *io_seq)
 {
     if (!dst || !io_seq || !s_lock || !s_preview_buf) return false;
@@ -557,10 +570,15 @@ esp_err_t lulu_cam_snapshot(uint8_t **out_rgb565_be, uint16_t *out_w, uint16_t *
     const bool was_on = s_enabled && s_task != NULL;
     s_need_full = true; /* ask capture task to produce full-res frames for this shot */
     uint32_t base_full_seq = s_full_seq;
+    const bool silent = !was_on && !keep_on;
+    if (silent) {
+        s_silent_capture = true; /* set before enabling so the UI never shows the preview */
+    }
     if (!was_on) {
         esp_err_t e = lulu_cam_set_enabled(true);
         if (e != ESP_OK) {
             s_need_full = false;
+            if (silent) s_silent_capture = false;
             return e;
         }
     }
@@ -610,7 +628,12 @@ esp_err_t lulu_cam_snapshot(uint8_t **out_rgb565_be, uint16_t *out_w, uint16_t *
     }
 
     if (!was_on && !keep_on) {
-        lulu_cam_set_enabled(false);
+        if (s_silent_capture) {
+            lulu_cam_set_enabled(false);
+        } /* else: the user opened the camera meanwhile; leave it on */
+    }
+    if (silent) {
+        s_silent_capture = false;
     }
     s_need_full = false;
     return ret;

@@ -71,6 +71,7 @@ esp_err_t lulu_config_init(void)
     s_cfg.volume = 60;
     s_cfg.speaker_enabled = true;
     s_cfg.announce_mode = 2;
+    s_cfg.quiet_hours_enabled = true;
     s_cfg.gateway_port = 8765;
 
     esp_err_t err = nvs_flash_init();
@@ -115,6 +116,14 @@ esp_err_t lulu_config_init(void)
         uint8_t ann = 2;
         if (nvs_get_u8(h, "ann_mode", &ann) == ESP_OK && ann <= 2) {
             s_cfg.announce_mode = ann;
+        }
+        uint8_t quiet_en = 1;
+        if (nvs_get_u8(h, "quiet_en", &quiet_en) == ESP_OK) {
+            s_cfg.quiet_hours_enabled = (quiet_en != 0);
+        }
+        uint8_t dnd = 0;
+        if (nvs_get_u8(h, "dnd", &dnd) == ESP_OK) {
+            s_cfg.dnd = (dnd != 0);
         }
         nvs_close(h);
     }
@@ -231,6 +240,30 @@ esp_err_t lulu_config_set_announce_mode(uint8_t mode)
     esp_err_t err = open_rw(&h);
     if (err != ESP_OK) return err;
     nvs_set_u8(h, "ann_mode", mode);
+    err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+esp_err_t lulu_config_set_quiet_hours_enabled(bool enabled)
+{
+    s_cfg.quiet_hours_enabled = enabled;
+    nvs_handle_t h;
+    esp_err_t err = open_rw(&h);
+    if (err != ESP_OK) return err;
+    nvs_set_u8(h, "quiet_en", enabled ? 1 : 0);
+    err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+esp_err_t lulu_config_set_dnd(bool enabled)
+{
+    s_cfg.dnd = enabled;
+    nvs_handle_t h;
+    esp_err_t err = open_rw(&h);
+    if (err != ESP_OK) return err;
+    nvs_set_u8(h, "dnd", enabled ? 1 : 0);
     err = nvs_commit(h);
     nvs_close(h);
     return err;

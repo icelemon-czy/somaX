@@ -1,4 +1,4 @@
-import type { DeviceControlAction, DevicePageName } from "../protocol/types.js";
+import type { AnnounceModeSetting, DeviceControlAction, DevicePageName } from "../protocol/types.js";
 import type { SkillsPolicy } from "./policy.js";
 import type { ConfirmationManager } from "./confirm.js";
 
@@ -50,13 +50,21 @@ export interface ColdSkillDefinition {
 export interface SkillContext {
   sendDeviceControl(
     action: DeviceControlAction,
-    opts?: { volume?: number; page?: DevicePageName; requestId?: string; keepCameraOn?: boolean }
+    opts?: {
+      volume?: number;
+      page?: DevicePageName;
+      enabled?: boolean;
+      announceMode?: AnnounceModeSetting;
+      requestId?: string;
+      keepCameraOn?: boolean;
+    }
   ): void;
   getDeviceState(): {
     cameraEnabled: boolean;
     volumeLevel: number;
     speakerEnabled: boolean;
     dndEnabled: boolean;
+    announceMode?: AnnounceModeSetting;
   };
   captureAndDescribe(question?: string, keepCameraOn?: boolean): Promise<Record<string, unknown>>;
   describeMacScreenshot(

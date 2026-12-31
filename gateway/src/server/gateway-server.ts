@@ -1,4 +1,5 @@
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
@@ -15,7 +16,7 @@ import {
   type UiSessionMessage,
   type UiStateMessage
 } from "../protocol/types.js";
-import type { DeviceControlAction, DevicePageName } from "../protocol/types.js";
+import type { AnnounceModeSetting, DeviceControlAction, DevicePageName } from "../protocol/types.js";
 import {
   AudioFrameKind,
   DOWNLINK_FRAME_BYTES,
@@ -40,6 +41,7 @@ import { MemoryHub } from "../memory/hub.js";
 import { MemoryLlm } from "../memory/llm.js";
 import { inQuietHours, ProactiveEngine } from "../proactive/engine.js";
 import { Heartbeat } from "../proactive/heartbeat.js";
+import { VisionWatch } from "../proactive/vision-watch.js";
 import { cleanupSensorTemp, combinePresence, PresenceSensors } from "../proactive/sensors/index.js";
 import { parsePresenceAnswer, PRESENCE_VISION_QUESTION } from "../proactive/presence.js";
 import { createDefaultSkillRegistry, defaultCommandRunner, type SkillRegistry } from "../skills/registry.js";
@@ -97,6 +99,9 @@ export class GatewayServer {
   private lastCsiLogAt = 0;
   /** On-screen do-not-disturb reported by the device. */
   private dndEnabled = false;
+  private quietHoursEnabled = true;
+  /** Serializes snapshot requests so a background capture never collides with an interactive one. */
+  private snapshotChain: Promise<unknown> = Promise.resolve();
   private pendingSnapshots = new Map<
     string,
     { resolve: (r: { ok: boolean; data?: Buffer; width: number; height: number; format: string; error?: string }) => void }
@@ -136,6 +141,7 @@ export class GatewayServer {
   private readonly recordedWorkerResults = new Set<string>();
   private proactive: ProactiveEngine | null = null;
   private heartbeat: Heartbeat | null = null;
+  private visionWatch: VisionWatch | null = null;
   private readonly announcer: Announcer;
   private readonly skills: SkillRegistry;
   private readonly skillCommandRunner: SkillCommandRunner;
@@ -197,6 +203,8 @@ export class GatewayServer {
     this.announcer = new Announcer({
       mode: config.announceMode ?? "auto",
       statePath: path.join(config.configDir, "announce-state.json"),
+      proactiveCooldownMs: config.announceCooldownMs,
+      proactiveDailyCap: config.announceDailyCap,
       synthesize:
         deps?.announceSynthesize ??
         (async (text, signal) => {
@@ -227,6 +235,7 @@ export class GatewayServer {
       onPlaybackStart: (durationMs) => this.kws.gateForAnnouncement(durationMs, ANNOUNCE_KWS_TAIL_MS),
       onPlaybackCancel: () => this.kws.endAnnouncementGate(ANNOUNCE_KWS_TAIL_MS),
       quietHours: (now) =>
+        this.quietHoursEnabled &&
         inQuietHours(now, config.heartbeatQuietStartHour ?? 23, config.heartbeatQuietEndHour ?? 7),
       log: (m) => this.log(m),
       now: deps?.announceNow
@@ -315,6 +324,7 @@ export class GatewayServer {
       this.log("Memory hub init failed: " + String(err));
     }
     this.initHeartbeat();
+    this.initVisionWatch();
   }
 
   /** Heartbeat (心跳): gateway-only, visual bubbles + expressions, never speaks. */
@@ -347,11 +357,17 @@ export class GatewayServer {
         });
         this.presenceSensors = sensors;
       }
+      const statePath =
+        this.config.qwenMode === "mock"
+          ? null
+          : path.join(os.homedir(), ".config", "somax", "heartbeat-state.json");
       this.heartbeat = new Heartbeat({
         config: this.config,
         hub: this.memory,
         llm,
         sensors,
+        statePath,
+        isQuietHoursEnabled: () => this.quietHoursEnabled,
         getGates: () => ({
           deviceConnected: this.deviceWs !== null,
           devicePaired: this.devicePaired,
@@ -360,19 +376,66 @@ export class GatewayServer {
         }),
         send: (msg) => this.sendJson(msg),
         log: (m) => this.log("Heartbeat: " + m),
-        announce:
-          this.announcer.mode === "auto"
-            ? {
-                context: () => this.announcer.context(),
-                submit: (d) => {
-                  this.announcer.submit({ source: "heartbeat", ...d });
-                }
-              }
-            : undefined
+        announce: {
+          isEnabled: () => this.announcer.mode === "auto",
+          context: () => this.announcer.context(),
+          submit: (d) => {
+            this.announcer.submit({ source: "heartbeat", ...d });
+          }
+        }
       });
       this.heartbeat.start();
     } catch (err) {
       this.log("Heartbeat init failed: " + String(err));
+    }
+  }
+
+  /** 30-second single-frame vision watch: silent snapshot, local frame diff, vision decision, spoken via Announcer. */
+  private initVisionWatch(): void {
+    if (this.visionWatch) return;
+    if (this.config.qwenMode === "mock") return; // tests never touch the board camera
+    if (this.config.visionWatchEnabled === false) return;
+    try {
+      this.visionWatch = new VisionWatch({
+        config: this.config,
+        capture: (opts) => this.requestDeviceSnapshot({ keepCameraOn: opts.keepCameraOn, timeoutMs: 8000 }),
+        isCameraEnabled: () => this.cameraEnabled,
+        isQuietHoursEnabled: () => this.quietHoursEnabled,
+        getGates: () => ({
+          deviceConnected: this.deviceWs !== null,
+          devicePaired: this.devicePaired,
+          dnd: this.dndEnabled,
+          inCall: this.isCallActive(),
+          announcerActive: this.announcer.busy
+        }),
+        getPresence: async () => {
+          let macIdleSeconds: number | null = null;
+          let studyActive = false;
+          if (this.presenceSensors) {
+            const p = await this.presenceSensors.readPresence();
+            macIdleSeconds = p.macIdleSeconds;
+            studyActive = p.csi?.verdict === "present";
+          } else {
+            studyActive = this.homeMap.presence(this.deviceWs !== null).verdict === "present";
+          }
+          return { macIdleSeconds, studyActive };
+        },
+        announcer: {
+          mode: () => this.announcer.mode,
+          context: () => this.announcer.context(),
+          submit: (d) => this.announcer.submit({ source: "vision", ...d })
+        },
+        getFollowUps: () => this.memory?.getPendingFollowUps() ?? [],
+        consumeFollowUp: (item) => {
+          this.memory?.consumePendingFollowUp(item);
+        },
+        getContinuousActiveMinutes: () => this.heartbeat?.health().continuousActiveMinutes ?? 0,
+        send: (msg) => this.sendJson(msg),
+        log: (m) => this.log("VisionWatch: " + m)
+      });
+      this.visionWatch.start();
+    } catch (err) {
+      this.log("VisionWatch init failed: " + String(err));
     }
   }
 
@@ -433,8 +496,11 @@ export class GatewayServer {
             })(),
             heartbeat: this.heartbeat
               ? this.heartbeat.health()
-              : { enabled: this.config.heartbeatEnabled !== false, started: false },
-            announce: { ...this.announcer.health(), kwsGated: this.kws.isAnnouncementGated() },
+              : { enabled: this.config.heartbeatEnabled !== false, started: false, quietHoursEnabled: this.quietHoursEnabled },
+            announce: { ...this.announcer.health(), quietHoursEnabled: this.quietHoursEnabled, kwsGated: this.kws.isAnnouncementGated() },
+            visionWatch: this.visionWatch
+              ? this.visionWatch.health()
+              : { enabled: this.config.visionWatchEnabled !== false, started: false, quietHoursEnabled: this.quietHoursEnabled },
             skills: this.skills.status().counts
           })
         );
@@ -622,6 +688,7 @@ export class GatewayServer {
     this.announcer.stop();
     this.proactive?.stop();
     this.heartbeat?.stop();
+    this.visionWatch?.stop();
     this.memory?.stop();
     this.stopWakeWatch();
     this.clearIdleTimer();
@@ -777,6 +844,18 @@ export class GatewayServer {
 
   /** Ask Korvo-1 for a snapshot and wait for its HTTP upload. */
   requestDeviceSnapshot(opts?: { keepCameraOn?: boolean; timeoutMs?: number }): Promise<{
+    ok: boolean; data?: Buffer; width: number; height: number; format: string; error?: string;
+  }> {
+    const run = () => this.requestDeviceSnapshotNow(opts);
+    const p = this.snapshotChain.then(run, run);
+    this.snapshotChain = p.then(
+      () => undefined,
+      () => undefined
+    );
+    return p;
+  }
+
+  private requestDeviceSnapshotNow(opts?: { keepCameraOn?: boolean; timeoutMs?: number }): Promise<{
     ok: boolean; data?: Buffer; width: number; height: number; format: string; error?: string;
   }> {
     if (!this.deviceWs || this.deviceWs.readyState !== WebSocket.OPEN || !this.devicePaired) {
@@ -1086,6 +1165,8 @@ export class GatewayServer {
       // Sensing telemetry is harmless; accept it from the connected board.
       this.homeMap.update(msg, "Korvo-1");
       const now = Date.now();
+      // Use the smoothed verdict; a single raw CSI packet can flicker and must not imply away/return.
+      this.heartbeat?.noteRoomMotion(msg.roomId, this.homeMap.presence(true, now).verdict, now);
       if (now - this.lastCsiLogAt >= 30000) {
         this.lastCsiLogAt = now;
         this.log(`Device csi.status room=${msg.roomId} state=${msg.state} rssi=${msg.rssi} pktRate=${msg.pktRate} motion=${msg.motionScore} active=${msg.active ?? "-"}`);
@@ -1130,10 +1211,14 @@ export class GatewayServer {
         this.speakerEnabled = !!msg.speaker_enabled;
         this.volumeLevel = msg.volume;
         this.announcer.setMode(msg.announce_mode);
+        if (typeof msg.quiet_hours_enabled === "boolean") {
+          this.quietHoursEnabled = msg.quiet_hours_enabled;
+        }
         this.log(
           "Device ui.audio announce_mode=" + msg.announce_mode +
             " speaker=" + (this.speakerEnabled ? "on" : "off") +
-            " volume=" + this.volumeLevel
+            " volume=" + this.volumeLevel +
+            " quiet_hours=" + (this.quietHoursEnabled ? "on" : "off")
         );
         if (!this.speakerEnabled || this.volumeLevel === 0) this.announcer.cancelCurrent("speaker_muted");
         break;
@@ -1147,7 +1232,14 @@ export class GatewayServer {
 
   private sendDeviceControl(
     action: DeviceControlAction,
-    opts?: { volume?: number; page?: DevicePageName; requestId?: string; keepCameraOn?: boolean }
+    opts?: {
+      volume?: number;
+      page?: DevicePageName;
+      enabled?: boolean;
+      announceMode?: AnnounceModeSetting;
+      requestId?: string;
+      keepCameraOn?: boolean;
+    }
   ): void {
     if (action === "camera_on") this.cameraEnabled = true;
     else if (action === "camera_off") this.cameraEnabled = false;
@@ -1159,12 +1251,19 @@ export class GatewayServer {
       this.volumeLevel = Math.min(100, this.volumeLevel + 10);
     } else if (action === "volume_down") {
       this.volumeLevel = Math.max(0, this.volumeLevel - 10);
+    } else if (action === "set_dnd" && typeof opts?.enabled === "boolean") {
+      this.dndEnabled = opts.enabled;
+      if (this.dndEnabled) this.announcer.cancelCurrent("dnd");
+    } else if (action === "set_announce_mode" && opts?.announceMode) {
+      this.announcer.setMode(opts.announceMode);
     }
     const payload: {
       type: "device.control";
       action: DeviceControlAction;
       volume?: number;
       page?: DevicePageName;
+      enabled?: boolean;
+      announce_mode?: AnnounceModeSetting;
       request_id?: string;
       keep_camera_on?: boolean;
     } = { type: "device.control", action };
@@ -1172,6 +1271,8 @@ export class GatewayServer {
     if (typeof opts?.keepCameraOn === "boolean") payload.keep_camera_on = opts.keepCameraOn;
     if (typeof opts?.volume === "number") payload.volume = Math.max(0, Math.min(100, Math.round(opts.volume)));
     if (opts?.page) payload.page = opts.page;
+    if (typeof opts?.enabled === "boolean") payload.enabled = opts.enabled;
+    if (opts?.announceMode) payload.announce_mode = opts.announceMode;
     this.log("Device control -> " + JSON.stringify(payload));
     this.sendJson(payload);
   }
@@ -1330,6 +1431,9 @@ export class GatewayServer {
     this.qwen.disconnect();
     if (this.memory?.enabled) this.memory.ingestor.endCall();
     this.heartbeat?.noteInteraction("call_end");
+    if (this.devicePaired) {
+      this.sendJson({ type: "ui.mood", mood: "calm", hour: new Date().getHours() });
+    }
     this.announcer.noteCallEnded();
 
     const durationSec = this.callStartedAt
@@ -1621,7 +1725,8 @@ export class GatewayServer {
         cameraEnabled: this.cameraEnabled,
         volumeLevel: this.volumeLevel,
         speakerEnabled: this.speakerEnabled,
-        dndEnabled: this.dndEnabled
+        dndEnabled: this.dndEnabled,
+        announceMode: this.announcer.mode
       }),
       captureAndDescribe: (question, keepCameraOn) => this.captureAndDescribe(question, keepCameraOn),
       describeMacScreenshot: async (jpegPath, question) => {

@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import type { GatewayConfig } from "../../config.js";
 import { describeImage, saveSnapshotJpeg } from "../../vision/snapshot.js";
-import { ACTIVITY_AWAY_IDLE_SEC, ACTIVITY_WORKING_IDLE_SEC, activityLabel, classifyActivity, readIdleSeconds, type ActivityClass, type ActivityTrackerState } from "./activity.js";
+import { ACTIVITY_AWAY_IDLE_SEC, ACTIVITY_WORKING_IDLE_SEC, activityLabel, classifyActivity, continuousActiveMinutes, readIdleSeconds, type ActivityClass, type ActivityTrackerState } from "./activity.js";
 import { createReadOnlyRunner, type CommandRunner } from "./exec.js";
 import { parseGitRoots, senseGit } from "./git.js";
 import type { CsiPresence, PresenceVerdict } from "../../map/home-map.js";
@@ -271,7 +271,9 @@ export class PresenceSensors {
           const r = classifyActivity(idle, this.activity, at);
           this.activity = r.next;
           cls = r.cls;
-          const summary = activityLabel(cls) + "（键鼠空闲 " + Math.round(idle) + " 秒）";
+          const activeMins = continuousActiveMinutes(this.activity, at);
+          const activeNote = activeMins >= 45 ? "，已连续在桌前约 " + activeMins + " 分钟" : "";
+          const summary = activityLabel(cls) + "（键鼠空闲 " + Math.round(idle) + " 秒" + activeNote + "）";
           this.mark("activity", { lastSampleAt: iso(at), lastSummary: summary, skipReason: null });
           lines.push("Mac 活动：" + summary);
         }
